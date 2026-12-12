@@ -73,14 +73,32 @@ impl Executor {
     }
 }
 
+#[derive(Default)]
+struct Filter {
+    id: Option<String>,
+    ansi: Option<bool>,
+}
+
+impl Filter {
+    fn includes<T>(&self, case: &Case<T>) -> bool {
+        self.id.as_ref().is_none_or(|id| id == &case.id)
+            && self.ansi.is_none_or(|ansi| ansi == case.ansi)
+    }
+}
+
 fn run<E: Expectation>(
     executor: &Executor,
     name: &'static str,
-    suite: Suite<E>,
-) -> Result<SuiteReport, Box<dyn Error>>
+    mut suite: Suite<E>,
+    filter: &Filter,
+) -> Result<Option<SuiteReport>, Box<dyn Error>>
 where
     E::Output: DeserializeOwned,
 {
+    suite.cases.retain(|case| filter.includes(case));
+    if suite.cases.is_empty() {
+        return Ok(None);
+    }
     let input = serde_json::to_vec(&request(&suite, name))?;
     let mut command = executor.command(&suite.spark_version);
     let start = SystemTime::now();
@@ -101,19 +119,23 @@ where
     sent?;
     let observations: Vec<Observation<E::Output>> = serde_json::from_slice(&output.stdout)?;
     let report = suite.check_batch(&observations, start, end)?;
-    Ok(SuiteReport {
+    Ok(Some(SuiteReport {
         name,
         spark_version: suite.spark_version,
         report,
-    })
+    }))
 }
 
-const USAGE: &str = "usage: spark-sql-conformance reference [--suite SUITE] [--format text|json]
-       spark-sql-conformance run [--suite SUITE] [--format text|json] -- PROGRAM [ARGS...]
-       spark-sql-conformance [--suite SUITE] [--format text|json] PROGRAM [ARGS...]
+const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
+       spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
+       spark-sql-conformance [OPTIONS] PROGRAM [ARGS...]
+
+  --suite registered|documented|apache|all    Both commands default to all
+  --case ID                                    Exact case ID
+  --ansi true|false                            Select one ANSI setting
+  --format text|json                           Default is text
 
 The reference command runs the bundled PySpark adapter with uv and Java.
-SUITE is registered, documented, apache or all. Both commands default to all.
 Omitting run keeps the original registered default. Program arguments pass through unchanged.";
 
 const REPORT_VERSION: u32 = 1;
@@ -127,6 +149,7 @@ fn main() -> ExitCode {
     let reference = args.next_if(|a| a == "reference").is_some();
     let run_all = reference || args.next_if(|a| a == "run").is_some();
     let mut selection = OsString::from(if run_all { "all" } else { "registered" });
+    let mut filter = Filter::default();
     let mut json = false;
     while let Some(arg) = args.peek() {
         if arg == "--" {
@@ -135,6 +158,23 @@ fn main() -> ExitCode {
         } else if arg == "--suite" {
             args.next();
             selection = args.next().unwrap_or_default();
+        } else if arg == "--case" {
+            args.next();
+            let Some(id) = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .filter(|s| !s.is_empty())
+            else {
+                return usage_error("expected --case ID");
+            };
+            filter.id = Some(id);
+        } else if arg == "--ansi" {
+            args.next();
+            filter.ansi = match args.next().as_deref().and_then(|s| s.to_str()) {
+                Some("true") => Some(true),
+                Some("false") => Some(false),
+                _ => return usage_error("expected --ansi true or --ansi false"),
+            };
         } else if arg == "--format" {
             args.next();
             match args.next().as_deref().and_then(|s| s.to_str()) {
@@ -175,20 +215,14 @@ fn main() -> ExitCode {
 
     let mut reports = Vec::new();
     for &name in names {
-        match run_suite(&executor, name) {
-            Ok(report) => reports.push(report),
-            Err(error) => {
-                let message = format!("{name}: {error}");
-                if json {
-                    println!(
-                        "{}",
-                        json!({"report_version":REPORT_VERSION, "error":message})
-                    );
-                }
-                eprintln!("{message}");
-                return ExitCode::from(2);
-            }
+        match run_suite(&executor, name, &filter) {
+            Ok(Some(report)) => reports.push(report),
+            Ok(None) => continue,
+            Err(error) => return run_error(&format!("{name}: {error}"), json),
         }
+    }
+    if reports.is_empty() {
+        return run_error("no cases matched the selection", json);
     }
     let summary = Summary::from_reports(reports.iter().map(|s| &s.report));
     if json {
@@ -233,16 +267,31 @@ fn main() -> ExitCode {
     }
 }
 
+fn run_error(message: &str, json: bool) -> ExitCode {
+    if json {
+        println!(
+            "{}",
+            json!({"report_version":REPORT_VERSION, "error":message})
+        );
+    }
+    eprintln!("{message}");
+    ExitCode::from(2)
+}
+
 fn usage_error(message: &str) -> ExitCode {
     eprintln!("{message}\n{USAGE}");
     ExitCode::from(2)
 }
 
-fn run_suite(executor: &Executor, name: &'static str) -> Result<SuiteReport, Box<dyn Error>> {
+fn run_suite(
+    executor: &Executor,
+    name: &'static str,
+    filter: &Filter,
+) -> Result<Option<SuiteReport>, Box<dyn Error>> {
     match name {
-        "registered" => run(executor, name, registered_queries()?),
-        "documented" => run(executor, name, documented_examples()?),
-        "apache" => run(executor, name, apache_queries()?),
+        "registered" => run(executor, name, registered_queries()?, filter),
+        "documented" => run(executor, name, documented_examples()?, filter),
+        "apache" => run(executor, name, apache_queries()?, filter),
         _ => Err("unknown suite".into()),
     }
 }

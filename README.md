@@ -37,6 +37,15 @@ from the crate directory.
 python3 fixtures/import_apache.py "$SPARK_SRC/sql/core/src/test/resources/sql-tests" --check
 ```
 
+Use a failure's exact ID to rerun one query. Omit `--ansi` to run every
+available mode. If no case matches, the CLI exits with code 2 before
+starting the engine.
+
+```sh
+spark-sql-conformance reference --case empty_rollup --ansi false
+spark-sql-conformance run --case 'typeCoercion/native/division.sql#2' -- ./my-engine
+```
+
 ## Test an engine from Rust
 
 Call `Suite::run` with an existing session. Use `Suite::run_async` for an

@@ -68,6 +68,30 @@ class Cli(unittest.TestCase):
         self.assertIn("Unsupported: 22", result.stdout)
         self.assertNotIn("documented", result.stdout)
 
+    def test_only_launch_matching_cases_and_modes(self):
+        for opts, count in [((), 2), (("--ansi", "false"), 1), (("--ansi", "true"), 1)]:
+            with self.subTest(opts=opts):
+                result = self.run_cli("run", "--format", "json", "--case", "empty_rollup", *opts, "--")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.count("diagnostics"), 1)
+                report = json.loads(result.stdout)
+                self.assertEqual([s["name"] for s in report["suites"]], ["registered"])
+                self.assertEqual(report["summary"]["total"], count)
+                self.assertEqual(report["summary"]["passed"], count)
+        result = self.run_cli("run", "--format", "json", "--case", "math.sql#1", "--")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["summary"]["total"], 1)
+        self.assertEqual(report["suites"][0]["failures"][0]["id"], "math.sql#1")
+
+    def test_empty_selections_are_errors_without_spawning_children(self):
+        for opts in [("--case", "missing"), ("--suite", "apache", "--ansi", "false")]:
+            with self.subTest(opts=opts):
+                result = self.run_cli("run", "--format", "json", *opts, "--")
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("diagnostics", result.stderr)
+                self.assertIn("no cases matched", json.loads(result.stdout)["error"])
+
     def test_no_partial_score_for_invalid_or_aborted_batches(self):
         for mode in ["duplicate", "invalid", "crash"]:
             with self.subTest(mode=mode):
@@ -83,7 +107,8 @@ class Cli(unittest.TestCase):
         self.assertIn("reference does not take", result.stderr)
 
     def test_reject_invalid_options_before_launching_the_child(self):
-        for args in [("--suite", "bad"), ("--format", "bad"), ("--unknown",)]:
+        for args in [("--suite", "bad"), ("--format", "bad"), ("--case", ""),
+                     ("--ansi", "bad"), ("--unknown",)]:
             with self.subTest(args=args):
                 result = self.run_cli("run", *args)
                 self.assertEqual(result.returncode, 2)
