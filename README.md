@@ -1,0 +1,182 @@
+# Spark SQL conformance
+
+Run the same SQL against different engines and compare their answers with
+Apache Spark 4.2.0. The crate includes queries, input tables and expected
+results. You only need Spark to verify the reference answers.
+
+## Check the reference answers
+
+From the `conformance` directory, install the CLI with Cargo. Put `uv` and
+Java on your path. The reference run uses a local Spark session and has been
+tested with Java 21. On the first run, `uv` downloads PySpark 4.2.0.
+
+```sh
+cargo install --locked --path .
+spark-sql-conformance reference --suite registered
+spark-sql-conformance reference --format json > reference.json
+```
+
+The binary includes the PySpark script and all three suites. Once installed,
+you can run it outside the checkout. A full reference run should pass all
+3,111 executions, including cases where Spark raises the expected SQL error.
+
+| Suite | Executions | What the suite checks |
+| --- | ---: | --- |
+| `registered` | 24 | 12 queries over two input tables, with ANSI mode off and on |
+| `documented` | 2,864 | 1,432 documented examples in both ANSI modes |
+| `apache` | 223 | Standalone queries from 9 Apache Spark golden files, with ANSI mode on |
+
+Both `reference` and `run` default to `--suite all`. The Apache selection
+covers part of Spark's SQLQueryTestSuite. To check the conversion against a
+Spark v4.2.0 checkout, run the following from the crate directory.
+
+```sh
+python3 fixtures/import_apache.py "$SPARK_SRC/sql/core/src/test/resources/sql-tests" --check
+```
+
+## Test an engine from Rust
+
+Call `Suite::run` with an existing session. Use `Suite::run_async` for an
+async callback. Set the session time zone, register the input views, then
+apply each query's ANSI setting before executing its SQL.
+
+```rust
+use spark_sql_conformance::{Outcome, Query, QueryResult, registered_queries};
+use std::error::Error;
+
+fn check(
+    mut register_view: impl FnMut(&str, &str),
+    execute: impl FnMut(Query<'_>) -> Result<Outcome<QueryResult>, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let suite = registered_queries()?;
+    assert_eq!(suite.timezone, "UTC"); // Use a UTC session.
+    for (name, sql) in &suite.tables {
+        register_view(name, sql);
+    }
+    let report = suite.run(execute)?;
+    println!("{}", serde_json::to_string(&report)?);
+    assert!(report.is_success(), "{:?}", report.failures());
+    Ok(())
+}
+```
+
+Return SQL errors as `Ok(Outcome::Failure { error, types })`. Use
+`Outcome::Unsupported` for missing engine features and
+`Outcome::RunnerError` if a single query could not run or its result could
+not be converted. Returning an outer `Err` stops the suite.
+
+If your engine produces Arrow 58 record batches, enable the optional
+`arrow` feature. Use `Outcome::from_batch` for one batch or
+`Outcome::from_arrow` with a schema and zero or more batches. For documented
+examples, `Outcome::from_arrow_with_types` accepts the engine's Spark JSON
+types when the Arrow schema alone cannot express them. Supply the types
+from the executed plan. Copying reference types would hide type mismatches.
+
+## Test an engine from another language
+
+Point the CLI at a program that can execute SQL. The CLI starts one process
+per suite. It writes one JSON request to stdin, closes stdin and reads one
+JSON array from stdout. Send logs to stderr. Arguments after the program
+name go to your program unchanged.
+
+```sh
+spark-sql-conformance run --suite registered -- ./my-engine
+spark-sql-conformance run --format json -- python3 my_engine.py > report.json
+```
+
+The program receives the SQL and session inputs. The Rust checker keeps
+the answers. Here is a request shortened to one documented example.
+
+```json
+{
+  "suite": "documented",
+  "spark_version": "4.2.0",
+  "timezone": "UTC",
+  "tables": {},
+  "cases": [
+    {
+      "id": "aggregate.aggregate.any/01",
+      "ansi": false,
+      "sql": "SELECT any(col) FROM VALUES (true), (false), (false) AS tab(col)"
+    }
+  ]
+}
+```
+
+For `registered`, the request omits `suite` and provides a map of table
+names to SQL queries in `tables`. Create a view for each entry. For all
+suites, return one observation per `(id, ansi)` pair in any order.
+
+```json
+[
+  {"id":"aggregate.aggregate.any/01","ansi":false,"result":{"types":["boolean"],"rows":[[true]]}}
+]
+```
+
+### Encode results
+
+- For `registered` and `apache`, return column names and Spark type names
+  in order. Keep row order. Encode non-null cells as text, including decimal
+  scale and lowercase booleans. Use JSON `null` for SQL NULL.
+- For `documented`, return Spark JSON types in column order. The checker
+  compares rows without regard to order and counts duplicates. Keep
+  integers and booleans as JSON values. Encode decimals as strings, floats
+  with Python's `float.hex()`, binary as base64 and dates and times in ISO
+  format. Use ordered lists for arrays and structs, and lists of key-value
+  pairs for maps. Day-time intervals use microseconds. Calendar and
+  year-month intervals use Spark's JSON text.
+- For clock queries, include `window_us: [start, end]` alongside `result`.
+  Record UTC microseconds since the Unix epoch around query execution.
+  You can send this field for every query. Rust callbacks time queries
+  automatically.
+- For a SQL error, return the Spark condition in `error`. Include `types`
+  if the documented query resolved its types before it failed. If the
+  engine lacks a feature or the program could not run a case, report the
+  reason in `unsupported` or `runner_error`.
+
+These are examples of individual observations across the suites.
+
+```json
+[
+  {"id":"empty_rollup","ansi":false,"result":{"schema":[{"name":"n","type":"long"},{"name":"total","type":"long"}],"rows":[["0",null]]}},
+  {"id":"try_element_at.sql#1","ansi":true,"error":"INVALID_INDEX_OF_ZERO"},
+  {"id":"example","ansi":true,"error":"DIVIDE_BY_ZERO","types":["double"]},
+  {"id":"example","ansi":false,"unsupported":"window functions"},
+  {"id":"other","ansi":true,"runner_error":"query timed out"}
+]
+```
+
+## Read the report
+
+`--format json` writes one object to stdout with `report_version`, a
+combined `summary` and a `suites` array. Each suite includes its name, Spark
+version, summary and failures in query order. Each failure records `id`,
+`ansi`, `kind` and `reason`.
+
+`compatibility_percent` is 100 times the number of passes divided by the
+number of executions. Each failed case counts once as `value_mismatch`,
+`type_mismatch`, `error_mismatch`, `unsupported` or `runner_error`. A missing
+reply counts as a runner error. A matching SQL error and any required
+types count as a pass.
+
+| Exit code | Meaning |
+| ---: | --- |
+| 0 | Every case passed. |
+| 1 | The report is complete and at least one case failed. |
+| 2 | Usage error, failed process or invalid batch. There is no score. |
+
+Duplicate or unexpected replies and invalid time windows invalidate the
+batch. In JSON mode, execution failures produce an `error` field instead
+of a partial score. Usage errors go to stderr.
+
+## Export SQLLogicTest
+
+From the crate directory, export the registered queries for the
+[Apache DataFusion Spark runner](https://github.com/apache/datafusion-spark/tree/main/crates/sqllogictest/scripts).
+
+```sh
+cargo run --locked --example export_slt > analytics.slt
+```
+
+SQLLogicTest type letters group integer widths and decimal precisions.
+Use the Rust checker when you need exact types and column names.
