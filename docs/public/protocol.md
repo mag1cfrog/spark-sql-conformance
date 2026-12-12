@@ -31,6 +31,33 @@ views and register the new ones in order. A later view can reference an
 earlier one. The same name can mean different things in different files.
 Following this rule also lets you run a single case in isolation.
 
+## One result format for all suites
+
+Return the column names, Spark JSON types and rows in execution order.
+This example uses the same `empty_rollup` query as the next section.
+
+```json
+{
+  "id": "empty_rollup",
+  "ansi": false,
+  "result": {
+    "names": ["n", "total"],
+    "types": ["long", "long"],
+    "rows": [[0, null]]
+  }
+}
+```
+
+Include `names` and `types` even when `rows` is empty. Use the
+[documented cell encodings](#documented-results) with one change. Send
+finite floats as JSON numbers and special values as `"nan"`, `"inf"` or
+`"-inf"`. For `array<string>`, send the type as
+`{"type":"array","elementType":"string","containsNull":false}` if the
+element type forbids nulls. Send the cell as a JSON array.
+
+Existing adapters can keep using the suite-specific formats below.
+Choose one format for each result.
+
 ## Registered and Apache results
 
 Return the executed columns in `result.schema` and rows in `result.rows`.

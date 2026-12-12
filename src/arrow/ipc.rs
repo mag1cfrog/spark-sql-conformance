@@ -7,7 +7,9 @@ use arrow_buffer::Buffer;
 use arrow_ipc::reader::StreamDecoder;
 use arrow_schema::SchemaRef;
 
-use crate::{FromArrow, Outcome};
+use serde_json::Value;
+
+use crate::{Outcome, SqlResult};
 
 /// The schema and rows of one executed query, independent of the caller's
 /// Arrow crate version. Use [crate::arrow_result!] with Rust record batches
@@ -16,13 +18,15 @@ use crate::{FromArrow, Outcome};
 pub struct ArrowResult {
     schema: SchemaRef,
     batches: Vec<RecordBatch>,
+    types: Option<Vec<Value>>,
 }
 
 impl ArrowResult {
     /// Read one uncompressed Arrow IPC stream. A schema without batches is
     /// a valid empty result. A second stream or trailing data is an error.
     pub fn from_ipc(bytes: impl Into<Vec<u8>>) -> io::Result<Self> {
-        let mut buffer = Buffer::from(bytes.into());
+        let stream = Buffer::from(bytes.into());
+        let mut buffer = stream.clone();
         let mut reader = StreamDecoder::new();
         let mut batches = Vec::new();
         while !buffer.is_empty() {
@@ -30,24 +34,86 @@ impl ArrowResult {
                 batches.push(batch);
             }
         }
+        // Arrow 58's push decoder only processes a zero-length body on
+        // the next read. At a clean EOF, supply the optional end marker
+        // only after verifying it cannot complete a truncated message.
+        if reader.finish().is_err() && ends_with_empty_body(&stream) {
+            let mut end = Buffer::from(vec![0_u8; 4]);
+            if let Some(batch) = reader.decode(&mut end).map_err(io::Error::other)? {
+                batches.push(batch);
+                reader.decode(&mut end).map_err(io::Error::other)?;
+            }
+        }
         reader.finish().map_err(io::Error::other)?;
         let schema = reader.schema().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "missing Arrow IPC schema")
         })?;
-        Ok(Self { schema, batches })
+        Ok(Self {
+            schema,
+            batches,
+            types: None,
+        })
+    }
+
+    /// Provide Spark JSON types from the executed plan when Arrow omits
+    /// logical information such as TIME precision or interval qualifiers.
+    /// Supply one entry per column. Use `serde_json::Value::Null` to keep
+    /// a column's inferred type.
+    /// The checker validates these against the schema and the actual values.
+    pub fn with_types(mut self, types: impl Into<Vec<Value>>) -> Self {
+        self.types = Some(types.into());
+        self
+    }
+
+    /// Convert once without choosing a reference collection.
+    pub fn into_sql_result(self) -> io::Result<SqlResult> {
+        SqlResult::convert(
+            &self.schema,
+            &self.batches,
+            self.types.as_deref(),
+            super::TypeMode::Preserve,
+        )
+        .map_err(io::Error::other)
     }
 
     /// Convert the result for a single suite. The suite infers the output type.
-    pub fn into_outcome<T: FromArrow>(self) -> io::Result<Outcome<T>> {
-        Outcome::from_arrow(&self.schema, &self.batches).map_err(io::Error::other)
+    pub fn into_outcome<T: TryFrom<SqlResult, Error = io::Error>>(self) -> io::Result<Outcome<T>> {
+        self.into_sql_result()?.into_outcome()
     }
+}
+
+fn ends_with_empty_body(mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        let header = bytes.strip_prefix(&[0xff; 4]).unwrap_or(bytes);
+        let Some((size, rest)) = header.split_first_chunk::<4>() else {
+            return false;
+        };
+        let Some((metadata, rest)) = rest.split_at_checked(u32::from_le_bytes(*size) as usize)
+        else {
+            return false;
+        };
+        let Ok(message) = arrow_ipc::root_as_message(metadata) else {
+            return false;
+        };
+        let Ok(len) = usize::try_from(message.bodyLength()) else {
+            return false;
+        };
+        if rest.is_empty() {
+            return len == 0;
+        }
+        let Some(tail) = rest.get(len..) else {
+            return false;
+        };
+        bytes = tail;
+    }
+    false
 }
 
 /// Collect batches using the engine's IPC writer. Pass the IPC module
 /// (such as `datafusion::arrow::ipc`), the executed schema, and the batches.
 /// The schema is required even when the engine returns no batches.
-/// A batch may tighten top-level nullability. Names, order and data types
-/// must match. The stream uses the supplied schema's metadata.
+/// Names, order and data types must match. The stream uses the supplied
+/// metadata and allows top-level nulls, which Spark compares as row values.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -73,8 +139,16 @@ macro_rules! arrow_result {
         let schema = &$schema;
         let batches = $batches;
         (|| -> ::std::io::Result<$crate::ArrowResult> {
+            // A plan may disagree with a batch about top-level nullability.
+            // Keep actual nulls even when the planner ruled them out.
+            let mut stream_schema = schema.as_ref().clone();
+            stream_schema.fields = schema
+                .fields()
+                .iter()
+                .map(|f| f.as_ref().clone().with_nullable(true))
+                .collect();
             let mut writer =
-                engine_ipc::writer::StreamWriter::try_new(::std::vec::Vec::new(), schema)
+                engine_ipc::writer::StreamWriter::try_new(::std::vec::Vec::new(), &stream_schema)
                     .map_err(::std::io::Error::other)?;
             for (index, batch) in ::std::iter::IntoIterator::into_iter(batches).enumerate() {
                 let fields = batch.schema_ref().fields();
@@ -89,9 +163,7 @@ macro_rules! arrow_result {
                     ));
                 }
                 for (column, (field, declared)) in fields.iter().zip(schema.fields()).enumerate() {
-                    if field.name() != declared.name()
-                        || field.data_type() != declared.data_type()
-                        || (field.is_nullable() && !declared.is_nullable())
+                    if field.name() != declared.name() || field.data_type() != declared.data_type()
                     {
                         return Err(::std::io::Error::new(
                             ::std::io::ErrorKind::InvalidData,

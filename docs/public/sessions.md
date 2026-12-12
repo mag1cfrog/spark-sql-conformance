@@ -80,14 +80,26 @@ produced a report.
 
 ## Compare Arrow batches
 
-For Arrow 58, enable the optional `arrow` feature.
+Enable the optional `arrow` feature.
 
 ```sh
 cargo add --dev spark-sql-conformance --features arrow
 ```
 
-Use `Outcome::from_batch` for one batch or `Outcome::from_arrow` with
-a schema and zero or more batches. For documented examples,
+Use `arrow_result!(arrow_ipc, schema, &batches)?.into_outcome()` inside
+a single-suite callback. Pass the IPC module from your engine's Arrow
+version. The macro writes an uncompressed stream in memory and the
+checker decodes it. Keep the executed schema even for zero batches.
+If you have the stream already, use `ArrowResult::from_ipc(bytes)?`.
+The IPC path preserves unsigned integers. An engine returning `UInt64`
+where Spark expects `long` gets a type mismatch. Use `with_types` on
+the Arrow result to supply TIME precision or interval qualifiers from
+the engine. Put `serde_json::Value::Null` in positions to infer.
+
+For Arrow 58 you can skip serialization. Use `Outcome::from_batch`
+for one batch or `Outcome::from_arrow` with a schema and zero or more
+batches. These direct conversions reject unsigned integers when the
+suite expects a Spark type. For documented examples,
 `Outcome::from_arrow_with_types` accepts the engine's Spark JSON types
 when the Arrow schema cannot express them. Get the types from the
 executed plan. Copying reference types would hide type mismatches.

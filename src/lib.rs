@@ -6,6 +6,7 @@ mod compare;
 mod documented;
 mod report;
 mod runner;
+mod sql_result;
 
 #[cfg(feature = "arrow")]
 pub use arrow::{ArrowResult, FromArrow};
@@ -13,6 +14,7 @@ pub use compare::{Expectation, Profile};
 pub use documented::{TypedRows, documented_examples};
 pub use report::{Failure, FailureKind, Report, Summary};
 pub use runner::{Observation, Outcome, ProfiledSuite, Query};
+pub use sql_result::SqlResult;
 
 use std::collections::BTreeMap;
 
@@ -74,6 +76,7 @@ pub struct Case<T = QueryResult> {
 
 /// Compare columns in order and preserve duplicate rows.
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueryResult {
     /// Executed names and SQL types, excluding nullability and metadata.
     pub schema: Vec<Column>,

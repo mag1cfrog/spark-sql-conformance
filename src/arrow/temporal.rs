@@ -1,24 +1,56 @@
 //! Spark encodes year-month and calendar intervals as text in JSON rows.
 
-use arrow_array::temporal_conversions::time64ns_to_time;
+use arrow_array::temporal_conversions::{date32_to_datetime, time64ns_to_time};
 use arrow_array::types::IntervalMonthDayNano;
-use arrow_schema::ArrowError;
+use arrow_schema::{ArrowError, TimeUnit};
+use chrono::Datelike;
 use serde_json::Value;
 
 use crate::documented::time_precision;
 
-// The last interval field determines the smallest representable step in microseconds.
-pub(super) fn interval_tick(ty: &Value) -> Option<i64> {
-    const MINUTE: i64 = 60_000_000;
-    match ty.as_str()? {
-        "interval day" => Some(24 * 60 * MINUTE),
-        "interval hour" | "interval day to hour" => Some(60 * MINUTE),
-        "interval minute" | "interval hour to minute" | "interval day to minute" => Some(MINUTE),
-        "interval second"
-        | "interval minute to second"
-        | "interval hour to second"
-        | "interval day to second" => Some(1),
-        _ => None,
+// Date32 and second timestamps exceed chrono's range. Project the day
+// into a complete Gregorian cycle and restore the year afterwards.
+pub(super) fn date(days: i64) -> String {
+    let d = date32_to_datetime(days.rem_euclid(146_097) as i32).unwrap();
+    let year = i64::from(d.year()) + 400 * days.div_euclid(146_097);
+    let prefix = if year > 9999 {
+        format!("+{year}")
+    } else if year < 0 {
+        format!("-{:04}", -year)
+    } else {
+        format!("{year:04}")
+    };
+    format!("{prefix}-{}", d.format("%m-%d"))
+}
+
+pub(super) fn timestamp(raw: i64, unit: &TimeUnit, typed: bool) -> String {
+    let scale = match unit {
+        TimeUnit::Second => 1,
+        TimeUnit::Millisecond => 1_000,
+        TimeUnit::Microsecond => 1_000_000,
+        TimeUnit::Nanosecond => 1_000_000_000,
+    };
+    let seconds = raw.div_euclid(scale);
+    let ns = raw.rem_euclid(scale) * (1_000_000_000 / scale);
+    let date = date(seconds.div_euclid(86_400));
+    let s = seconds.rem_euclid(86_400);
+    let separator = if typed { 'T' } else { ' ' };
+    format!(
+        "{date}{separator}{:02}:{:02}:{:02}{}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60,
+        fraction(ns)
+    )
+}
+
+fn fraction(ns: i64) -> String {
+    if ns == 0 {
+        String::new()
+    } else if ns % 1000 == 0 {
+        format!(".{:06}", ns / 1000)
+    } else {
+        format!(".{ns:09}")
     }
 }
 
@@ -26,15 +58,16 @@ pub(super) fn time(ns: i64, ty: &Value) -> Result<Value, ArrowError> {
     let time = time64ns_to_time(ns)
         .filter(|_| {
             (0..86_400_000_000_000).contains(&ns)
-                && time_precision(ty).is_some_and(|p| ns % 10_i64.pow(9 - p) == 0)
+                && (ty == "time(9)"
+                    || time_precision(ty).is_some_and(|p| ns % 10_i64.pow(9 - p) == 0))
         })
         .ok_or_else(|| ArrowError::CastError(format!("{ns} nanoseconds cannot represent {ty}")))?;
-    let pattern = if ns % 1_000_000_000 == 0 {
-        "%H:%M:%S"
-    } else {
-        "%H:%M:%S%.6f"
-    };
-    Ok(time.format(pattern).to_string().into())
+    Ok(format!(
+        "{}{}",
+        time.format("%H:%M:%S"),
+        fraction(ns % 1_000_000_000)
+    )
+    .into())
 }
 
 // Spark's JSON representation always includes both fields. The logical

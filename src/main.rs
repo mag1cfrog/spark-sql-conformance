@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use spark_sql_conformance::{
-    Case, Expectation, FailureKind, Observation, Profile, Report, Suite, Summary, apache_queries,
-    documented_examples, registered_queries,
+    Case, Expectation, FailureKind, Observation, Outcome, Profile, Report, SqlResult, Suite,
+    Summary, apache_queries, documented_examples, registered_queries,
 };
 
 fn request<T>(suite: &Suite<T>, name: &str) -> Value {
@@ -142,6 +142,47 @@ impl Options {
     }
 }
 
+// Adapters can use one result shape across collections. Keep accepting
+// responses from existing executors, including the bundled Spark capture.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Reply<T> {
+    Common(SqlResult),
+    Legacy(T),
+}
+
+fn normalize<T: TryFrom<SqlResult, Error = std::io::Error>>(
+    observation: Observation<Reply<T>>,
+) -> Observation<T> {
+    let Observation {
+        id,
+        ansi,
+        window_us,
+        outcome,
+    } = observation;
+    let outcome = match outcome {
+        Outcome::Success {
+            result: Reply::Common(rows),
+        } => rows
+            .into_outcome()
+            .unwrap_or_else(|error| Outcome::RunnerError {
+                reason: error.to_string(),
+            }),
+        Outcome::Success {
+            result: Reply::Legacy(result),
+        } => Outcome::Success { result },
+        Outcome::Failure { error, types } => Outcome::Failure { error, types },
+        Outcome::Unsupported { reason } => Outcome::Unsupported { reason },
+        Outcome::RunnerError { reason } => Outcome::RunnerError { reason },
+    };
+    Observation {
+        id,
+        ansi,
+        window_us,
+        outcome,
+    }
+}
+
 fn run<E: Expectation + Serialize>(
     executor: &Executor,
     name: &'static str,
@@ -150,7 +191,7 @@ fn run<E: Expectation + Serialize>(
     baseline: Option<&Baseline>,
 ) -> Result<Option<SuiteReport>, Box<dyn Error>>
 where
-    E::Output: DeserializeOwned + Serialize,
+    E::Output: DeserializeOwned + Serialize + TryFrom<SqlResult, Error = std::io::Error>,
 {
     suite.cases.retain(|case| options.includes(case));
     if suite.cases.is_empty() {
@@ -178,7 +219,11 @@ where
         return Err(format!("adapter exited with {}", output.status).into());
     }
     sent?;
-    let observations: Vec<Observation<E::Output>> = serde_json::from_slice(&output.stdout)?;
+    let observations =
+        serde_json::from_slice::<Vec<Observation<Reply<E::Output>>>>(&output.stdout)?
+            .into_iter()
+            .map(normalize)
+            .collect::<Vec<_>>();
     let report = suite
         .with_profile(options.profile)
         .check_batch(&observations, start, end)?;

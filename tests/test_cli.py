@@ -41,7 +41,15 @@ def adapter(mode):
     reply = []
     for case in batch["cases"]:
         entry = {"id": case["id"], "ansi": case["ansi"]}
-        if mode == "sql_error" and case["id"] == "try_element_at.sql#1":
+        if mode == "common":
+            entry["result"] = {
+                "empty_rollup": {"names": ["n", "total"], "types": ["long", "long"], "rows": [[0, None]]},
+                "scalar.math.hex/01": {"names": ["hex(17)"], "types": ["string"], "rows": [["11"]]},
+                "ceil-floor-with-scale-param.sql#1": {"names": ["ceil(2.5, 0)"], "types": ["decimal(2,0)"], "rows": [["3"]]},
+            }[case["id"]]
+        elif mode == "bad_width":
+            entry["result"] = {"names": ["n"], "types": ["long"], "rows": [[0, None]]}
+        elif mode == "sql_error" and case["id"] == "try_element_at.sql#1":
             entry["error"] = "INVALID_INDEX_OF_ZERO"
         elif mode == "broken":
             entry["runner_error"] = "timeout"
@@ -58,6 +66,8 @@ def adapter(mode):
                 "schema": [{"name": "n", "type": "long"}, {"name": "total", "type": "long"}],
                 "rows": [["0", None]],
             }
+            if mode == "mixed_fields":
+                entry["result"].update(names=["wrong"], types=["integer"])
         else:
             entry["unsupported"] = "no implementation"
         if mode in ("renamed", "both_wrong") and case["id"] == "empty_rollup":
@@ -78,6 +88,24 @@ class Cli(unittest.TestCase):
              str(Path(__file__).resolve()), "--adapter", mode, "--suite", "child argument"],
             cwd=ROOT, text=True, capture_output=True, timeout=180,
         )
+
+    def test_one_result_shape_works_for_all_collections(self):
+        for case in ("empty_rollup", "scalar.math.hex/01", "ceil-floor-with-scale-param.sql#1"):
+            with self.subTest(case=case):
+                result = self.run_cli("run", "--case", case, "--ansi", "true", "--format", "json",
+                                      "--", mode="common")
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertEqual(json.loads(result.stdout)["summary"]["passed"], 1)
+
+    def test_invalid_common_rows_are_adapter_errors(self):
+        result = self.run_cli("run", "--case", "empty_rollup", "--format", "json", "--", mode="bad_width")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["summary"]["runner_error"], 2)
+
+    def test_conflicting_result_shapes_cannot_fall_back_to_legacy(self):
+        result = self.run_cli("run", "--case", "empty_rollup", "--format", "json", "--", mode="mixed_fields")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn("summary", json.loads(result.stdout))
 
     def test_all_suites_share_one_json_report(self):
         result = self.run_cli("run", "--format", "json", "--")
