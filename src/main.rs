@@ -2,6 +2,7 @@
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
 mod baseline;
+mod condition;
 mod json_slices;
 mod stream;
 mod window;
@@ -22,8 +23,8 @@ use serde_json::json;
 
 use spark_sql_conformance::{
     Case, Expectation, FailureKind, InputMode, Observation, Outcome, Profile, REPORT_VERSION,
-    RunReport, SqlResult, Suite, SuiteReport, apache_queries, documented_examples,
-    registered_queries,
+    RunReport, SqlDiagnostic, SqlResult, Suite, SuiteReport, apache_queries, documented_examples,
+    leading_sql_condition, registered_queries,
 };
 
 enum Executor {
@@ -118,14 +119,22 @@ fn decode_ipc(encoded: String, types: Option<Vec<serde_json::Value>>) -> io::Res
 }
 
 fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
-    observation: Observation<Reply<T>>,
+    observation: wire::Response<Reply<T>>,
+    diagnostics: &mut Vec<SqlDiagnostic>,
 ) -> io::Result<Observation<T>> {
-    let Observation {
+    let wire::Response {
+        condition,
         id,
         ansi,
         window_us,
         outcome,
     } = observation;
+    if condition.is_some() && !matches!(outcome, Outcome::Failure { .. }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "condition requires a SQL error",
+        ));
+    }
     let outcome = match outcome {
         Outcome::Success { result } => match result {
             Reply::Legacy(rows) => Outcome::Success { result: rows },
@@ -152,7 +161,11 @@ fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
                     })
             }
         },
-        Outcome::Failure { error, types } => Outcome::Failure { error, types },
+        Outcome::Failure { error, types } => {
+            let error = condition::resolve(&id, ansi, error, condition, diagnostics)
+                .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
+            Outcome::Failure { error, types }
+        }
         Outcome::Unsupported { reason } => Outcome::Unsupported { reason },
         Outcome::InputError { reason } => Outcome::InputError { reason },
         Outcome::EngineError { reason } => Outcome::EngineError { reason },
@@ -216,9 +229,16 @@ where
     }
     let request = options.inputs.request(&suite, name)?;
     let mut command = executor.command(&suite.spark_version);
+    let stream = if options.stream_timeout.is_some() {
+        "1"
+    } else {
+        "0"
+    };
+    command.env("SPARK_SQL_CONFORMANCE_STREAM", stream);
+    let mut diagnostics = Vec::new();
     let (observations, window) = if let Some(limit) = options.stream_timeout {
         let start = SystemTime::now();
-        let observations = stream::run(&mut command, request, limit)?;
+        let observations = stream::run(&mut command, request, limit, &mut diagnostics)?;
         (observations, start..=SystemTime::now())
     } else {
         let input = serde_json::to_vec(&request)?;
@@ -226,7 +246,7 @@ where
         let batch = batch(command, input)?;
         let observations = wire::batch(&batch.output)?
             .into_iter()
-            .map(normalize)
+            .map(|obs| normalize(obs, &mut diagnostics))
             .collect::<io::Result<Vec<_>>>()?;
         (observations, batch.window)
     };
@@ -235,18 +255,21 @@ where
     } else {
         SuiteReport::check_summary
     };
-    Ok(Some(check(
+    let mut report = check(
         name,
         suite,
         options.profile,
         options.inputs,
         &observations,
         window,
-    )?))
+    )?;
+    report.sql_diagnostics = diagnostics;
+    Ok(Some(report))
 }
 
 const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
        spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
+       spark-sql-conformance --python-helper > spark_sql_conformance.py
        spark-sql-conformance [OPTIONS] PROGRAM [ARGS...]
 
   --suite registered|documented|apache|all    Both commands default to all
@@ -266,6 +289,19 @@ fn main() -> ExitCode {
     if args.next_if(|a| a == "--version" || a == "-V").is_some() {
         println!("spark-sql-conformance {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if args.next_if(|arg| arg == "--python-helper").is_some() {
+        if args.next().is_some() {
+            return usage_error("--python-helper takes no arguments");
+        }
+        let source = include_bytes!("../adapters/spark_sql_conformance.py");
+        return match io::stdout().write_all(source) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("could not write Python helper: {error}");
+                ExitCode::from(2)
+            }
+        };
     }
     let reference = args.next_if(|a| a == "reference").is_some();
     let run_all = reference || args.next_if(|a| a == "run").is_some();
@@ -432,6 +468,12 @@ fn main() -> ExitCode {
     } else {
         let changed = comparison.as_ref().map(|diff| diff.changed_cases());
         for suite in run.suites() {
+            let messages: std::collections::HashMap<_, _> = suite
+                .sql_diagnostics
+                .iter()
+                .filter(|d| d.message != d.condition)
+                .map(|d| ((d.id.as_str(), d.ansi), &d.message))
+                .collect();
             for failure in suite.report.failures() {
                 let key = (suite.name.as_str(), failure.id.as_str(), failure.ansi);
                 if matches!(
@@ -440,6 +482,9 @@ fn main() -> ExitCode {
                 ) || changed.as_ref().is_none_or(|keys| keys.contains(&key))
                 {
                     eprintln!("{}: {failure}", suite.name);
+                    if let Some(message) = messages.get(&(failure.id.as_str(), failure.ansi)) {
+                        eprintln!("  {message}");
+                    }
                 }
             }
         }

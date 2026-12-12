@@ -15,6 +15,9 @@ spark-sql-conformance run --case scalar.math.hex/01 --ansi true \
 
 The CLI exits with 1 because SQLite and Spark disagree on the value.
 
+For Python, the [optional helper](#use-the-python-helper) handles the
+protocol, session resets and Arrow tables.
+
 ## Follow one request
 
 The CLI sends this request for the `documented` suite.
@@ -89,3 +92,69 @@ spark-sql-conformance run --suite registered --format json \
 
 [Read the report](reports.md), [track regressions in CI](baseline.md)
 or [choose a larger suite](suites.md).
+
+## Use the Python helper
+
+With a [source build](cli.md#build-from-source), export the helper next
+to your adapter. It requires Python 3.10 or later. This example uses only
+the standard library.
+
+```sh
+spark-sql-conformance --python-helper > spark_sql_conformance.py
+```
+
+Save this version of the SQLite example as `check_hex.py`. It handles
+the single string column returned by `hex(17)`.
+
+```python
+import sqlite3
+from spark_sql_conformance import run
+
+
+def connect(ansi, timezone):
+    return sqlite3.connect(":memory:")
+
+
+def execute(db, sql):
+    value, = db.execute(sql).fetchone()
+    return {"types": ["string"], "rows": [[value]]}
+
+
+run(connect, None, execute, sql_errors=sqlite3.Error)
+```
+
+```sh
+spark-sql-conformance run --case scalar.math.hex/01 --ansi true \
+  -- python3 check_hex.py
+```
+
+Expect the same mismatch as above. The CLI selects batch or streaming
+output automatically. Add `--stream-timeout-ms 30000` before `--` for
+a per-query deadline. Call `run` once per adapter process. It reserves
+stdout for replies and redirects engine logs to stderr through shutdown.
+
+For a full adapter, use `run(connect, register, execute, sql_errors=...)`.
+
+- `connect(ansi, timezone)` opens a session with the requested settings.
+  The helper opens a fresh session when ANSI mode or the input views
+  change. It calls `session.close()` if available. For other cleanup,
+  pass a callback such as `close=lambda session: session.stop()`.
+- `register(session, name, source)` installs each view in order. The
+  source is a SQL string or, with `--inputs arrow`, a PyArrow table.
+  Pass `None` only for queries without inputs.
+- `execute(session, sql)` returns a [result dictionary](protocol.md#one-result-format-for-all-suites),
+  a PyArrow table or a record batch. For Arrow inputs or results,
+  install `pyarrow` in the adapter environment and build the CLI with
+  `--features arrow`.
+
+Pass an engine SQL exception class or a tuple of classes in `sql_errors`.
+During registration, these exceptions block queries sharing the input.
+During execution, the helper sends the original message and any code
+returned by `getCondition()`. You can also raise
+`SqlError(message, condition=code, types=types)` from the helper module
+to supply the planned types. Raise `InputError` for a rejected input.
+During execution, this marks only the current query as blocked, so a
+lazy engine can still read other tables. Raise `EngineError` for an
+engine fault. Unexpected callback errors during
+registration or execution count as runner errors. Connection failures
+stop the run.

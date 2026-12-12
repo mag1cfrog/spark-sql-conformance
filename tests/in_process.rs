@@ -73,6 +73,20 @@ fn sql_errors_are_checked_and_infrastructure_errors_propagate() -> Result<(), Bo
     let report = suite.run(execute)?;
     assert!(report.is_success());
     assert_eq!(report.passed(), 1);
+    for (error, matched) in [
+        ("[INVALID_INDEX_OF_ZERO] zero index", true),
+        ("[OTHER] [INVALID_INDEX_OF_ZERO]", false),
+        ("SQL contains [INVALID_INDEX_OF_ZERO]", false),
+        ("[invalid_index_of_zero]", false),
+    ] {
+        let report = suite.run(|_| {
+            Ok::<_, &'static str>(Outcome::Failure {
+                error: error.into(),
+                types: vec![],
+            })
+        })?;
+        assert_eq!(report.is_success(), matched, "{error}");
+    }
     assert_eq!(suite.run(|_| Err("session closed")), Err("session closed"));
     Ok(())
 }

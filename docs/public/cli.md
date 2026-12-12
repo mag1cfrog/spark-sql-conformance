@@ -3,6 +3,7 @@
 ```text
 spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
 spark-sql-conformance reference [OPTIONS]
+spark-sql-conformance --python-helper > spark_sql_conformance.py
 ```
 
 By default `run` starts your [adapter](adapters.md) once per selected suite.
@@ -10,6 +11,9 @@ Everything after `--` goes to that process. `reference` uses the bundled
 PySpark adapter and takes no external program. Both commands default to
 all suites and the full profile. The shorthand without `run` defaults
 to the registered suite.
+
+The [Python helper](adapters.md#use-the-python-helper) ships with the
+[source build](#build-from-source). Export it again when you upgrade the CLI.
 
 ## Options
 

@@ -1,18 +1,36 @@
 //! Keep original VARIANT number tokens in batch and JSON Lines replies.
 
 use crate::json_slices::{array, object};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
-use spark_sql_conformance::{Observation, SqlResult};
+use spark_sql_conformance::{Outcome, SqlResult};
 use std::io;
 
-pub(super) fn batch<T: DeserializeOwned>(output: &[u8]) -> io::Result<Vec<Observation<T>>> {
+// The wire format can carry both the original engine message and a
+// structured condition. Only the normalized error goes into Observation.
+#[derive(Deserialize)]
+pub(super) struct Response<T> {
+    pub id: String,
+    pub ansi: bool,
+    pub window_us: Option<[u64; 2]>,
+    #[serde(default, deserialize_with = "condition")]
+    pub condition: Option<String>,
+    #[serde(flatten)]
+    pub outcome: Outcome<T>,
+}
+
+fn condition<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    // Reject explicit null while allowing an absent field.
+    String::deserialize(de).map(Some)
+}
+
+pub(super) fn batch<T: DeserializeOwned>(output: &[u8]) -> io::Result<Vec<Response<T>>> {
     let text =
         std::str::from_utf8(output).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     array(text)?.into_iter().map(observation).collect()
 }
 
-pub(super) fn observation<T: DeserializeOwned>(text: &str) -> io::Result<Observation<T>> {
+pub(super) fn observation<T: DeserializeOwned>(text: &str) -> io::Result<Response<T>> {
     // Most replies have no VARIANT cells. Account for escaped type names.
     if (text.contains("\"variant\"") || text.contains(r"\u"))
         && let Some(exact) = with_variants(text)?

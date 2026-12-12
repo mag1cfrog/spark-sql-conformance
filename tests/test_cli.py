@@ -62,6 +62,15 @@ def adapter(mode):
         if "views" in q:
             assert batch["suite"] == "apache" and q["views"]
             assert all(set(v) == {"name", "sql"} for v in q["views"])
+    if mode.startswith(("failure:", "stream_failure:")):
+        case, = batch["cases"]
+        reply = {"id": case["id"], "ansi": case["ansi"], **json.loads(mode.split(":", 1)[1])}
+        if mode.startswith("stream_"):
+            print(json.dumps({"ready": True}), flush=True)
+            print(json.dumps(reply))
+        else:
+            print(json.dumps([reply]))
+        return
     if mode.removeprefix("stream_") in ("variant_precision", "variant_duplicate"):
         # Keep the decimal token out of Python's binary float conversion.
         case, = batch["cases"]
@@ -489,6 +498,72 @@ class Cli(unittest.TestCase):
             "expected_sql_error": {"passed": 1, "total": 1},
         })
         self.assertEqual(report["suites"][0]["coverage"], report["coverage"])
+
+    def test_sql_conditions_keep_the_engine_message_in_both_protocols(self):
+        code = "DIVIDE_BY_ZERO"
+        for prefix, flags in [("", ()), ("stream_", ("--stream-timeout-ms", "3000"))]:
+            for reply, expected in [
+                ({"error": "[DIVIDE_BY_ZERO] raw </script>"}, code),
+                ({"condition": code, "error": "[OTHER] raw </script>"}, code),
+                ({"condition": "OTHER", "error": "[DIVIDE_BY_ZERO] raw </script>"}, "OTHER"),
+                ({"error": "query text contains [DIVIDE_BY_ZERO]"}, None),
+                ({"engine_error": "[DIVIDE_BY_ZERO] crash"}, None),
+            ]:
+                with self.subTest(prefix=prefix, reply=reply):
+                    mode = prefix + "failure:" + json.dumps(reply)
+                    run = self.run_cli("run", "--case", "try_aggregates.sql#11",
+                                       "--format", "html", *flags, "--", mode=mode)
+                    self.assertEqual(run.returncode, 0 if expected == code else 1, run.stderr)
+                    payload = run.stdout.split('id="report">', 1)[1].split("</script>", 1)[0]
+                    suite, = json.loads(payload)["suites"]
+                    if expected is None:
+                        self.assertNotIn("sql_diagnostics", suite)
+                    else:
+                        self.assertEqual(suite["sql_diagnostics"], [{
+                            "id": "try_aggregates.sql#11", "ansi": True,
+                            "message": reply["error"], "condition": expected,
+                        }])
+                        self.assertEqual(json.loads(suite["cases"][0]["actual"])["error"], expected)
+
+    def test_failure_output_keeps_original_message(self):
+        reply = {"error": "[42] no function hex(int) on line 3"}
+        run = self.run_cli("run", "--case", "scalar.math.hex/01", "--ansi", "true",
+                           "--", mode="failure:" + json.dumps(reply))
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn(reply["error"], run.stderr)
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX executable")
+    def test_python_helper_name_remains_an_adapter_in_shorthand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = Path(tmp) / "python-helper"
+            adapter.write_text("#!/bin/sh\nexit 49\n", encoding="utf-8")
+            adapter.chmod(0o755)
+            result = subprocess.run(
+                ["cargo", "run", "--quiet", "--locked", "--", "python-helper"],
+                cwd=ROOT, env=dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"]),
+                capture_output=True, text=True, timeout=180,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("49", result.stderr)
+
+    def test_sql_condition_preserves_required_types_and_rejects_mixed_outcomes(self):
+        args = ("run", "--case", "scalar.misc.raise_error/ordinary-01", "--ansi", "false",
+                "--format", "json", "--")
+        for types, passed in [([], False), (["void"], True), (["integer"], False)]:
+            reply = {"error": "engine message", "condition": "USER_RAISED_EXCEPTION", "types": types}
+            run = self.run_cli(*args, mode="failure:" + json.dumps(reply))
+            self.assertEqual(run.returncode, 0 if passed else 1, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["summary"]["type_mismatch"], int(not passed))
+            self.assertEqual(report["suites"][0]["sql_diagnostics"][0]["message"], "engine message")
+        for reply in [{"runner_error": "failed", "condition": "USER_RAISED_EXCEPTION"},
+                      {"error": "sql", "engine_error": "panic", "condition": "USER_RAISED_EXCEPTION"},
+                      {"error": "sql", "condition": ""},
+                      {"error": "sql", "condition": "[USER_RAISED_EXCEPTION] text"},
+                      {"error": "sql", "condition": None}]:
+            run = self.run_cli(*args, mode="failure:" + json.dumps(reply))
+            self.assertEqual(run.returncode, 2, run.stderr)
+            self.assertNotIn("summary", json.loads(run.stdout))
 
     def test_extra_plan_types_do_not_turn_an_apache_error_into_a_regression(self):
         args = ("run", "--case", "try_element_at.sql#1", "--format", "json")

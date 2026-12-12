@@ -133,6 +133,12 @@ fn normalized_conditions_keep_raw_errors_and_only_sql_errors_can_pass() -> io::R
         assert!(!html.contains("actual </script>"));
         assert!(html.contains(r"actual \u003c/script>"));
     }
+    for code in ["", "  ", "[DIVIDE_BY_ZERO]", "[DIVIDE_BY_ZERO] text"] {
+        let report = probe()
+            .run::<SqlResult>(|_| Err(ExecutionError::condition(code, "[DIVIDE_BY_ZERO] raw")))?;
+        assert_eq!(report.summary().runner_error, 1, "{code:?}");
+        assert!(report.suites()[0].sql_diagnostics.is_empty());
+    }
     for (error, kind) in [
         (
             ExecutionError::sql("engine mentions [DIVIDE_BY_ZERO] in its SQL"),
