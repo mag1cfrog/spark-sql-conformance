@@ -1,0 +1,7 @@
+/target/
+__pycache__/
+*.py[cod]
+.venv/
+spark-warehouse/
+metastore_db/
+derby.log

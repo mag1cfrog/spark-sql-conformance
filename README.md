@@ -6,7 +6,7 @@ results. You only need Spark to verify the reference answers.
 
 ## Check the reference answers
 
-Install the CLI from the `conformance` directory with Cargo. To check the
+Install the CLI from the repository root with Cargo. To check the
 reference answers, put `uv` and Java on your path. The CLI runs Spark
 locally. Use Java 21 for the Apache suite. On the first run, `uv` downloads
 PySpark 4.2.0.

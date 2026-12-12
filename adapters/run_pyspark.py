@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["pyspark==4.2.0"]
 # ///
-"""From conformance/, run `cargo run --locked -- --suite all uv run --script adapters/run_pyspark.py`."""
+"""Run the reference in the repository root with cargo run --locked -- reference."""
 
 import base64
 import datetime
@@ -22,7 +22,7 @@ from pyspark.sql.functions import unix_micros
 from pyspark.sql.types import ArrayType, BinaryType, MapType, StructType
 
 
-# Match the typed capture in benches/fourth_order/registration_review/reference.py.
+# Encode nested values using the documented suite format.
 def value(v, typ):
     if v is None:
         return None
