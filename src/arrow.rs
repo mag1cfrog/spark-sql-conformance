@@ -423,7 +423,7 @@ fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value,
         }
         Duration(TimeUnit::Microsecond) => {
             let micros = array.as_primitive::<DurationMicrosecondType>().value(row);
-            if !temporal::interval_tick(ty).is_some_and(|tick| micros % tick == 0) {
+            if temporal::interval_tick(ty).is_none_or(|tick| micros % tick != 0) {
                 return Err(ArrowError::CastError(format!(
                     "{micros} microseconds cannot represent {ty}"
                 )));
