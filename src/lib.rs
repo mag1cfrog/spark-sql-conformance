@@ -27,6 +27,23 @@
 //! run `cargo run -p spark-sql-conformance --example export_slt > analytics.slt`.
 //! Its type letters collapse integer widths and decimal precisions. The Rust
 //! comparison retains exact types and column names.
+//!
+//! From `conformance/`, run `cargo run --locked -- uv run --script adapters/run_pyspark.py`
+//! with Java available to replay on PySpark 4.2.0. To test another engine,
+//! replace the command after `--` with its adapter. The adapter reads one JSON
+//! object from stdin with `spark_version`, `timezone`, `tables`, and an array
+//! of `cases` containing only `id`, `ansi`, and `sql`. Write a JSON array to
+//! stdout with one entry per case, in any order. Send logs to stderr.
+//!
+//! ```json
+//! [
+//!   {"id":"example","ansi":false,"result":{"schema":[{"name":"v","type":"long"}],"rows":[["1"],[null]]}},
+//!   {"id":"example","ansi":true,"error":"ARITHMETIC_OVERFLOW"}
+//! ]
+//! ```
+//!
+//! This suite expects rows for every case. Errors, missing or extra results,
+//! duplicate keys and differences in schema or rows fail the run.
 
 use std::collections::BTreeMap;
 
