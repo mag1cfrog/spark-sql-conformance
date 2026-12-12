@@ -7,9 +7,9 @@ use arrow_array::types::{
     Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, TimestampMicrosecondType,
 };
 use arrow_array::{Array, RecordBatch, downcast_dictionary_array};
-use arrow_schema::{ArrowError, DataType, Schema, TimeUnit};
+use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{Column, Outcome, QueryResult, TypedRows};
 
@@ -18,7 +18,9 @@ use crate::{Column, Outcome, QueryResult, TypedRows};
 ///
 /// Both formats accept nulls, booleans, signed integers, floats, UTF-8 strings,
 /// Spark decimals with nonnegative scale, dates and microsecond timestamps.
-/// Dictionary columns use the value type. [TypedRows] also accepts binary data.
+/// Dictionary columns use the value type. [TypedRows] also accepts binary
+/// data and nested lists, structs and maps. It preserves struct field names,
+/// Spark metadata and child nullability even if every row is null.
 /// Timestamps with a time zone represent UTC instants. Use a UTC session.
 /// Unsupported types return an error even for an empty result.
 pub trait FromArrow: Sized {
@@ -62,7 +64,7 @@ impl FromArrow for QueryResult {
             .map(|field| {
                 Ok(Column {
                     name: field.name().clone(),
-                    data_type: spark_type(field.data_type(), Format::Text)?,
+                    data_type: spark_type_name(field.data_type())?,
                 })
             })
             .collect::<Result<_, ArrowError>>()?;
@@ -83,7 +85,7 @@ impl FromArrow for TypedRows {
         let types = schema
             .fields()
             .iter()
-            .map(|field| spark_type(field.data_type(), Format::Typed).map(Value::String))
+            .map(|field| spark_json_type(field.data_type()))
             .collect::<Result<_, _>>()?;
         let rows = rows(schema, batches, Format::Typed, std::convert::identity)?;
         Ok(Self { types, rows })
@@ -96,7 +98,7 @@ enum Format {
     Typed,
 }
 
-fn spark_type(ty: &DataType, format: Format) -> Result<String, ArrowError> {
+fn spark_type_name(ty: &DataType) -> Result<String, ArrowError> {
     use DataType::*;
     Ok(match ty {
         Null => "void",
@@ -108,7 +110,7 @@ fn spark_type(ty: &DataType, format: Format) -> Result<String, ArrowError> {
         Float32 => "float",
         Float64 => "double",
         Utf8 | LargeUtf8 | Utf8View => "string",
-        Dictionary(_, value) => return spark_type(value, format),
+        Dictionary(_, value) => return spark_type_name(value),
         Decimal32(p, s) | Decimal64(p, s) | Decimal128(p, s) | Decimal256(p, s)
             if (1..=38).contains(p) && (0..=(*p as i8)).contains(s) =>
         {
@@ -117,10 +119,87 @@ fn spark_type(ty: &DataType, format: Format) -> Result<String, ArrowError> {
         Date32 => "date",
         Timestamp(TimeUnit::Microsecond, None) => "timestamp_ntz",
         Timestamp(TimeUnit::Microsecond, Some(_)) => "timestamp",
-        Binary | LargeBinary | BinaryView if format == Format::Typed => "binary",
         _ => return Err(unsupported(ty)),
     }
     .into())
+}
+
+fn spark_json_type(ty: &DataType) -> Result<Value, ArrowError> {
+    use DataType::*;
+    match ty {
+        Dictionary(_, value) => spark_json_type(value),
+        Binary | LargeBinary | BinaryView => Ok("binary".into()),
+        List(item)
+        | LargeList(item)
+        | ListView(item)
+        | LargeListView(item)
+        | FixedSizeList(item, _) => Ok(json!({
+            "type": "array",
+            "elementType": spark_json_type(item.data_type())?,
+            "containsNull": item.is_nullable(),
+        })),
+        Struct(fields) => {
+            // PySpark also sends VARIANT as a struct of two binary buffers.
+            if fields.iter().any(|f| f.name() == "value")
+                && fields.iter().any(|f| {
+                    f.name() == "metadata"
+                        && f.metadata().get("variant").is_some_and(|v| v == "true")
+                })
+            {
+                return Err(unsupported(ty));
+            }
+            let fields = fields
+                .iter()
+                .map(|f| struct_field(f))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(json!({"type": "struct", "fields": fields}))
+        }
+        Map(entries, _) => {
+            let Struct(fields) = entries.data_type() else {
+                return Err(ArrowError::SchemaError(
+                    "map entries must be structs".into(),
+                ));
+            };
+            let [key, value] = fields.as_ref() else {
+                return Err(ArrowError::SchemaError(
+                    "map entries need a key and a value".into(),
+                ));
+            };
+            if entries.is_nullable() || key.is_nullable() {
+                return Err(ArrowError::SchemaError(
+                    "map entries and keys must be non-nullable".into(),
+                ));
+            }
+            Ok(json!({
+                "type": "map",
+                "keyType": spark_json_type(key.data_type())?,
+                "valueType": spark_json_type(value.data_type())?,
+                "valueContainsNull": value.is_nullable(),
+            }))
+        }
+        Duration(_) => Err(ArrowError::NotYetImplemented(format!(
+            "{ty} does not identify the start and end fields of a Spark interval"
+        ))),
+        _ => spark_type_name(ty).map(Value::String),
+    }
+}
+
+fn struct_field(field: &Field) -> Result<Value, ArrowError> {
+    let metadata: serde_json::Map<String, Value> = field
+        .metadata()
+        .get("SPARK::metadata::json")
+        .map(|s| serde_json::from_str(s))
+        .transpose()
+        .map_err(|e| {
+            ArrowError::SchemaError(format!("invalid Spark metadata for {}: {e}", field.name()))
+        })?
+        .unwrap_or_default();
+    Ok(json!({
+        "name": field.name(),
+        "nullable": field.is_nullable(),
+        "type": spark_json_type(field.data_type())?,
+        "metadata": metadata,
+    }))
 }
 
 fn unsupported(ty: &DataType) -> ArrowError {
@@ -162,6 +241,13 @@ fn decimal<D: DecimalType>(array: &dyn Array, row: usize) -> Result<Value, Arrow
     Ok(text.into())
 }
 
+fn elements(values: &dyn Array) -> Result<Value, ArrowError> {
+    (0..values.len())
+        .map(|i| cell(values, i, Format::Typed))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+
 fn cell(array: &dyn Array, row: usize, format: Format) -> Result<Value, ArrowError> {
     use DataType::*;
     if array.is_null(row) {
@@ -201,6 +287,21 @@ fn cell(array: &dyn Array, row: usize, format: Format) -> Result<Value, ArrowErr
         Binary => STANDARD.encode(array.as_binary::<i32>().value(row)).into(),
         LargeBinary => STANDARD.encode(array.as_binary::<i64>().value(row)).into(),
         BinaryView => STANDARD.encode(array.as_binary_view().value(row)).into(),
+        List(_) => return elements(array.as_list::<i32>().value(row).as_ref()),
+        LargeList(_) => return elements(array.as_list::<i64>().value(row).as_ref()),
+        ListView(_) => return elements(array.as_list_view::<i32>().value(row).as_ref()),
+        LargeListView(_) => return elements(array.as_list_view::<i64>().value(row).as_ref()),
+        FixedSizeList(_, _) => return elements(array.as_fixed_size_list().value(row).as_ref()),
+        Struct(_) => Value::Array(
+            array
+                .as_struct()
+                .columns()
+                .iter()
+                .map(|column| cell(column.as_ref(), row, format))
+                .collect::<Result<_, _>>()?,
+        ),
+        // Each Arrow map entry is a two-field struct. Keep the key's original type.
+        Map(_, _) => return elements(&array.as_map().value(row)),
         Date32 => date32_to_datetime(array.as_primitive::<Date32Type>().value(row))
             .ok_or_else(|| ArrowError::CastError("date outside supported range".into()))?
             .date()

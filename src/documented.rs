@@ -15,7 +15,7 @@ pub fn documented_examples() -> serde_json::Result<Suite<Outcome<TypedRows>>> {
 /// Use Spark JSON types in column order. Keep booleans and integers as JSON
 /// values. Encode decimals as text, floats with Python's `float.hex()`,
 /// binary as base64, and dates and times as ISO strings. Arrays and structs
-/// are ordered lists. Maps are lists of key-value pairs. Day-time intervals
+/// are ordered lists. Maps are unordered lists of key-value pairs. Day-time intervals
 /// use microseconds. Calendar and year-month intervals use Spark's JSON text.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -70,15 +70,45 @@ fn canonical_rows(result: &TypedRows, set: bool) -> Vec<Vec<Value>> {
     let mut rows = result.rows.clone();
     for row in &mut rows {
         for (cell, ty) in row.iter_mut().zip(&result.types) {
-            if (set || ty["type"] == "map")
-                && let Some(items) = cell.as_array_mut()
-            {
+            canonicalize_maps(cell, ty);
+            if set && let Some(items) = cell.as_array_mut() {
                 items.sort_by_cached_key(Value::to_string);
             }
         }
     }
     rows.sort_by_cached_key(|row| row.iter().map(Value::to_string).collect::<Vec<_>>());
     rows
+}
+
+// Map entries can arrive in any order, including inside an ordered array or struct.
+fn canonicalize_maps(cell: &mut Value, ty: &Value) {
+    let Some(items) = cell.as_array_mut() else {
+        return;
+    };
+    match ty["type"].as_str() {
+        Some("array") => {
+            for item in items {
+                canonicalize_maps(item, &ty["elementType"]);
+            }
+        }
+        Some("struct") => {
+            if let Some(fields) = ty["fields"].as_array() {
+                for (item, field) in items.iter_mut().zip(fields) {
+                    canonicalize_maps(item, &field["type"]);
+                }
+            }
+        }
+        Some("map") => {
+            for pair in items.iter_mut() {
+                if let Some([key, value]) = pair.as_array_mut().map(Vec::as_mut_slice) {
+                    canonicalize_maps(key, &ty["keyType"]);
+                    canonicalize_maps(value, &ty["valueType"]);
+                }
+            }
+            items.sort_by_cached_key(Value::to_string);
+        }
+        _ => {}
+    }
 }
 
 fn clock_matches(ty: &Value, cell: &Value, [start, end]: [u64; 2]) -> bool {
@@ -195,6 +225,26 @@ mod tests {
         }});
         assert!(!case.matches(&serde_json::from_value(different_type)?, None));
         Ok(())
+    }
+
+    #[test]
+    fn only_map_entries_are_unordered_inside_arrays_and_structs() {
+        let mapping = json!({"type":"map", "keyType":"integer", "valueType":"string"});
+        let record = json!({"type":"struct", "fields":[{"name":"m","type":mapping}]});
+        let rows = |items: Value| TypedRows {
+            types: vec![json!({"type":"array","elementType":record})],
+            rows: vec![vec![items]],
+        };
+        let original = json!([[[1, "a"], [2, "b"]]]);
+        let reversed = json!([[[2, "b"], [1, "a"]]]);
+        let swapped = json!([[[1, "b"], [2, "a"]]]);
+        let duplicate = json!([[[1, "a"], [1, "a"]]]);
+        let canonical = |items| canonical_rows(&rows(items), false);
+        let expected = canonical(json!([original, null]));
+        assert_eq!(expected, canonical(json!([reversed, null])));
+        assert_ne!(expected, canonical(json!([null, original])));
+        assert_ne!(expected, canonical(json!([swapped, null])));
+        assert_ne!(expected, canonical(json!([duplicate, null])));
     }
 
     #[test]

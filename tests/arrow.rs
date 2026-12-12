@@ -3,13 +3,15 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use arrow_array::types::Int8Type;
+use arrow_array::builder::{Int32Builder, MapBuilder};
+use arrow_array::types::{Int8Type, Int32Type};
 use arrow_array::{
-    ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
-    Float32Array, Float64Array, Int8Array, Int32Array, Int64Array, NullArray, RecordBatch,
-    StringArray, StringViewArray, TimestampMicrosecondArray,
+    Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
+    FixedSizeListArray, Float32Array, Float64Array, Int8Array, Int32Array, Int64Array,
+    LargeListArray, LargeListViewArray, ListArray, ListViewArray, NullArray, RecordBatch,
+    StringArray, StringViewArray, StructArray, TimestampMicrosecondArray,
 };
-use arrow_schema::{ArrowError, DataType, Field, Schema};
+use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
 use serde_json::json;
 use spark_sql_conformance::{
     FromArrow, Outcome, QueryResult, TypedRows, apache_queries, documented_examples,
@@ -212,4 +214,120 @@ fn validate_types_even_without_rows_and_reject_schema_drift() -> TestResult {
         Err(ArrowError::NotYetImplemented(_))
     ));
     Ok(())
+}
+
+#[test]
+fn nested_structs_distinguish_null_parents_null_elements_and_empty_lists() -> TestResult {
+    let lists = LargeListArray::from_iter_primitive::<Int32Type, _, _>([
+        Some(vec![Some(99)]),
+        None,
+        Some(vec![]),
+        Some(vec![Some(3), None, Some(3)]),
+    ]);
+    let id = Field::new("id", DataType::Int32, false)
+        .with_metadata([("SPARK::metadata::json".into(), r#"{"tag":7}"#.into())].into());
+    let items = Field::new("items", lists.data_type().clone(), true);
+    let records = StructArray::try_new(
+        vec![id, items].into(),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 2, 3, 4])),
+            Arc::new(lists),
+        ],
+        Some(vec![false, true, true, true].into()),
+    )?;
+    let batch = RecordBatch::try_from_iter([("record", Arc::new(records) as ArrayRef)])?;
+    let schema = batch.schema();
+    let result = TypedRows::from_arrow(&schema, &[batch.slice(0, 2), batch.slice(2, 2)])?;
+    assert_eq!(
+        result.types,
+        [json!({"type":"struct","fields":[
+            {"name":"id","type":"integer","nullable":false,"metadata":{"tag":7}},
+            {"name":"items","type":{"type":"array","elementType":"integer","containsNull":true},
+             "nullable":true,"metadata":{}}
+        ]})]
+    );
+    assert_eq!(
+        json!(result.rows),
+        json!([[null], [[2, null]], [[3, []]], [[4, [3, null, 3]]]])
+    );
+    assert_eq!(TypedRows::from_arrow(&schema, &[])?.types, result.types);
+    assert!(QueryResult::from_arrow(&schema, &[]).is_err());
+    Ok(())
+}
+
+#[test]
+fn list_encodings_keep_element_order_and_nulls() -> TestResult {
+    let values = [Some([Some(2), None, Some(1)])];
+    let arrays: [ArrayRef; 4] = [
+        Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(values)),
+        Arc::new(ListViewArray::from_iter_primitive::<Int32Type, _, _>(
+            values,
+        )),
+        Arc::new(LargeListViewArray::from_iter_primitive::<Int32Type, _, _>(
+            values,
+        )),
+        Arc::new(FixedSizeListArray::from_iter_primitive::<Int32Type, _, _>(
+            values, 3,
+        )),
+    ];
+    for array in arrays {
+        let batch = RecordBatch::try_from_iter([("items", array)])?;
+        let result = TypedRows::from_arrow(&batch.schema(), &[batch])?;
+        assert_eq!(
+            result.types,
+            [json!({"type":"array","elementType":"integer","containsNull":true})]
+        );
+        assert_eq!(json!(result.rows), json!([[[2, null, 1]]]));
+    }
+    Ok(())
+}
+
+#[test]
+fn map_keys_keep_their_type_and_entry_order_does_not_affect_comparison() -> TestResult {
+    let mut suite = documented_examples()?;
+    suite
+        .cases
+        .retain(|q| q.id == "scalar.lambda.map_filter/01");
+    let mut map = MapBuilder::new(None, Int32Builder::new(), Int32Builder::new())
+        .with_values_field(Field::new("value", DataType::Int32, false));
+    map.keys().append_slice(&[3, 1]);
+    map.values().append_slice(&[-1, 0]);
+    map.append(true)?;
+    let batch = RecordBatch::try_from_iter([("m", Arc::new(map.finish()) as ArrayRef)])?;
+    assert_eq!(suite.run(|_| Outcome::from_batch(&batch))?.passed(), 2);
+    Ok(())
+}
+
+#[test]
+fn invalid_map_keys_and_ambiguous_intervals_fail_even_without_rows() {
+    let schema = Schema::new(vec![Field::new_map(
+        "m",
+        "entries",
+        Field::new("key", DataType::Int32, true),
+        Field::new("value", DataType::Utf8, true),
+        false,
+        true,
+    )]);
+    assert!(matches!(
+        TypedRows::from_arrow(&schema, &[]),
+        Err(ArrowError::SchemaError(_))
+    ));
+    let intervals = DataType::new_list(DataType::Duration(TimeUnit::Microsecond), false);
+    let schema = Schema::new(vec![Field::new("a", intervals, true)]);
+    assert!(matches!(
+        TypedRows::from_arrow(&schema, &[]),
+        Err(ArrowError::NotYetImplemented(_))
+    ));
+}
+
+#[test]
+fn spark_variant_buffers_are_not_ordinary_structs() {
+    let metadata = Field::new("metadata", DataType::Binary, false)
+        .with_metadata([("variant".into(), "true".into())].into());
+    let fields = vec![Field::new("value", DataType::Binary, false), metadata];
+    let schema = Schema::new(vec![Field::new_struct("v", fields, true)]);
+    assert!(matches!(
+        TypedRows::from_arrow(&schema, &[]),
+        Err(ArrowError::NotYetImplemented(_))
+    ));
 }
