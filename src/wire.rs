@@ -1,14 +1,16 @@
 //! Keep original VARIANT number tokens in batch and JSON Lines replies.
 
+use crate::json_slices::{array, object};
 use serde::de::DeserializeOwned;
-use serde_json::{
-    Value,
-    value::{RawValue, to_raw_value},
-};
+use serde_json::Value;
 use spark_sql_conformance::{Observation, SqlResult};
-use std::{collections::BTreeMap, io};
+use std::io;
 
-type Object<'a> = BTreeMap<String, &'a RawValue>;
+pub(super) fn batch<T: DeserializeOwned>(output: &[u8]) -> io::Result<Vec<Observation<T>>> {
+    let text =
+        std::str::from_utf8(output).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    array(text)?.into_iter().map(observation).collect()
+}
 
 pub(super) fn observation<T: DeserializeOwned>(text: &str) -> io::Result<Observation<T>> {
     // Most replies have no VARIANT cells. Account for escaped type names.
@@ -23,31 +25,35 @@ pub(super) fn observation<T: DeserializeOwned>(text: &str) -> io::Result<Observa
 // Observation uses flatten and untagged enums. Both buffer numbers before
 // dispatching to SqlResult, so protect exact cells before that step.
 fn with_variants(text: &str) -> io::Result<Option<String>> {
-    let mut reply: Object = serde_json::from_str(text)?;
+    let reply = object(text)?;
     let Some(result) = reply.get("result") else {
         return Ok(None);
     };
-    let mut fields: Object = serde_json::from_str(result.get())?;
+    let fields = object(result)?;
     let (Some(types), Some(rows)) = (fields.get("types"), fields.get("rows")) else {
         return Ok(None);
     };
-    let types: Vec<Value> = serde_json::from_str(types.get())?;
+    let types: Vec<Value> = serde_json::from_str(types)?;
     if !types.iter().any(has_variant) {
         return Ok(None);
     }
-    let mut rows: Vec<Vec<Box<RawValue>>> = serde_json::from_str(rows.get())?;
-    for row in &mut rows {
-        for (raw, ty) in row.iter_mut().zip(&types) {
+    // Copy everything outside VARIANT cells verbatim so the normal
+    // deserializer still validates the original reply and all field names.
+    let mut exact = String::with_capacity(text.len());
+    let mut copied = 0;
+    for row in array(rows)? {
+        for (raw, ty) in array(row)?.into_iter().zip(&types) {
             if has_variant(ty) {
-                *raw = to_raw_value(&read_cell(raw, ty)?)?;
+                // Each borrowed cell is a subslice of the original line.
+                let start = raw.as_ptr() as usize - text.as_ptr() as usize;
+                exact.push_str(&text[copied..start]);
+                exact.push_str(&serde_json::to_string(&read_cell(raw, ty)?)?);
+                copied = start + raw.len();
             }
         }
     }
-    let exact_rows = to_raw_value(&rows)?;
-    fields.insert("rows".into(), &exact_rows);
-    let exact_result = to_raw_value(&fields)?;
-    reply.insert("result".into(), &exact_result);
-    Ok(Some(serde_json::to_string(&reply)?))
+    exact.push_str(&text[copied..]);
+    Ok(Some(exact))
 }
 
 fn has_variant(ty: &Value) -> bool {
@@ -58,27 +64,26 @@ fn has_variant(ty: &Value) -> bool {
     }
 }
 
-fn read_cell(raw: &RawValue, ty: &Value) -> io::Result<Value> {
-    let text = raw.get();
+fn read_cell(text: &str, ty: &Value) -> io::Result<Value> {
     if text == "null" {
         return Ok(Value::Null);
     }
     if ty == "variant" {
         if text.starts_with('{') {
-            let fields: Object = serde_json::from_str(text)?;
+            let fields = object(text)?;
             if fields.len() == 1
                 && let Some(inner) = fields.get("$variant")
             {
                 // Invalid envelopes stay intact for row-level validation.
-                if inner.get().starts_with('"') {
-                    let raw = serde_json::from_str::<String>(inner.get())?;
+                if inner.starts_with('"') {
+                    let raw = serde_json::from_str::<String>(inner)?;
                     if let Ok(value) = SqlResult::variant_json(&raw) {
                         return Ok(value);
                     }
-                } else if inner.get().starts_with('{') {
-                    let object: Object = serde_json::from_str(inner.get())?;
+                } else if inner.starts_with('{') {
+                    let object = object(inner)?;
                     if object.len() == 1 && object.contains_key("$variant") {
-                        return SqlResult::variant_json(inner.get());
+                        return SqlResult::variant_json(inner);
                     }
                 }
                 return Ok(serde_json::from_str(text)?);
@@ -89,21 +94,21 @@ fn read_cell(raw: &RawValue, ty: &Value) -> io::Result<Value> {
     if !text.starts_with('[') {
         return Ok(serde_json::from_str(text)?);
     }
-    let cells: Vec<&RawValue> = serde_json::from_str(text)?;
+    let cells = array(text)?;
     let mut items = Vec::with_capacity(cells.len());
     for (i, cell) in cells.into_iter().enumerate() {
         items.push(match ty["type"].as_str() {
             Some("array") => read_cell(cell, &ty["elementType"])?,
             Some("struct") => read_cell(cell, &ty["fields"][i]["type"])?,
-            Some("map") if cell.get().starts_with('[') => {
-                let pair: Vec<&RawValue> = serde_json::from_str(cell.get())?;
+            Some("map") if cell.starts_with('[') => {
+                let pair = array(cell)?;
                 if let [k, v] = pair.as_slice() {
                     Value::Array(vec![
                         read_cell(k, &ty["keyType"])?,
                         read_cell(v, &ty["valueType"])?,
                     ])
                 } else {
-                    serde_json::from_str(cell.get())?
+                    serde_json::from_str(cell)?
                 }
             }
             Some("union") if i == 1 => {
@@ -113,10 +118,10 @@ fn read_cell(raw: &RawValue, ty: &Value) -> io::Result<Value> {
                 if let Some(f) = field {
                     read_cell(cell, &f["type"])?
                 } else {
-                    serde_json::from_str(cell.get())?
+                    serde_json::from_str(cell)?
                 }
             }
-            _ => serde_json::from_str(cell.get())?,
+            _ => serde_json::from_str(cell)?,
         });
     }
     Ok(Value::Array(items))
@@ -126,6 +131,49 @@ fn read_cell(raw: &RawValue, ty: &Value) -> io::Result<Value> {
 mod tests {
     use super::*;
     use spark_sql_conformance::{Outcome, QueryResult, TypedRows};
+
+    #[test]
+    fn batch_boundaries_and_escaped_strings_survive_variant_rewriting() {
+        let input = r#" [
+            {"id":"q1","ansi":true,"result":{"types":["string","variant"],
+              "rows":[["café, \"[1]\"",1.0],["[1.0]",2.00]]}},
+            {"id":"q2","ansi":false,"unsupported":"},]"}
+        ] "#;
+        let replies = batch::<TypedRows>(input.as_bytes()).unwrap();
+        assert_eq!(replies.len(), 2);
+        let Outcome::Success { result } = &replies[0].outcome else {
+            panic!()
+        };
+        assert_eq!(
+            result.rows,
+            [
+                vec!["café, \"[1]\"".into(), Value::from(1)],
+                vec!["[1.0]".into(), Value::from(2)]
+            ]
+        );
+        for malformed in ["{}", "[,]", "[{} {}]", "[{},]", "[{}] []", "[{]"] {
+            assert!(array(malformed).is_err(), "{malformed}");
+        }
+    }
+
+    #[test]
+    fn variant_replies_reject_duplicate_fields_before_rewriting_numbers() {
+        let valid = r#"{"id":"q","ansi":true,"result":{"types":["variant"],"rows":[[6.12]]}}"#;
+        for (field, repeated) in [
+            ("\"id\":", r#""id":"other","id":"#),
+            ("\"ansi\":", r#""ansi":false,"ansi":"#),
+            (
+                "\"result\":",
+                r#""window_us":[1,0],"window_us":null,"result":"#,
+            ),
+            ("\"result\":", r#""result":{},"res\u0075lt":"#),
+            ("\"types\":", r#""types":[],"types":"#),
+            ("\"rows\":", r#""rows":[[0]],"rows":"#),
+        ] {
+            let reply = valid.replace(field, repeated);
+            assert!(observation::<TypedRows>(&reply).is_err(), "{reply}");
+        }
+    }
 
     #[test]
     fn nested_variant_cells_keep_precision_and_non_variant_cells_keep_their_type() {

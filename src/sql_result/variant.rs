@@ -1,8 +1,8 @@
 //! Preserve the distinction between an absent SQL cell and a JSON value.
 
 use super::{SqlResult, invalid};
-use serde_json::{Value, json, value::RawValue};
-use std::collections::BTreeMap;
+use crate::json_slices;
+use serde_json::{Value, json};
 use std::io;
 
 // Tag only at the cell boundary. A JSON null inside an object or array
@@ -21,18 +21,23 @@ impl SqlResult {
     /// Pass SQL NULL directly as `Value::Null`. This helper distinguishes
     /// JSON null from SQL NULL and escapes objects with just a `$variant` key.
     pub fn variant_cell(value: Value) -> Value {
-        if value.is_null() || variant_tag(&value).is_some() {
-            Value::Object([("$variant".into(), value)].into_iter().collect())
-        } else {
-            value
-        }
+        // Direct TypedRows callbacks bypass SqlResult::encode_rows.
+        Self::variant_json(&value.to_string()).unwrap_or_else(|_| tagged(value))
     }
 
     /// Encode a non-null VARIANT from JSON text without rounding its numbers.
     /// Use this instead of parsing into a [Value] first for exact decimals.
     pub fn variant_json(text: &str) -> io::Result<Value> {
-        let canonical = canonical(serde_json::from_str(text)?, 0)?;
+        let canonical = canonical(text)?;
         Ok(cell(&canonical))
+    }
+}
+
+fn tagged(value: Value) -> Value {
+    if value.is_null() || variant_tag(&value).is_some() {
+        Value::Object([("$variant".into(), value)].into_iter().collect())
+    } else {
+        value
     }
 }
 
@@ -43,7 +48,7 @@ fn cell(canonical: &str) -> Value {
     if let Ok(decoded) = serde_json::from_str::<Value>(canonical)
         && serde_json::to_string(&decoded).is_ok_and(|s| s == canonical)
     {
-        return SqlResult::variant_cell(decoded);
+        return tagged(decoded);
     }
     json!({"$variant":canonical})
 }
@@ -55,36 +60,39 @@ pub(super) fn encode(value: &mut Value, typed: bool) -> io::Result<()> {
         Some(_) => return Err(invalid("invalid $variant envelope")),
         None => value.to_string(),
     };
-    let text = canonical(serde_json::from_str(&raw)?, 0)?;
+    let text = canonical(&raw)?;
     *value = if typed { cell(&text) } else { text.into() };
     Ok(())
 }
 
-// RawValue keeps each original number token. Sorting independently of
-// serde_json's map order gives the same text with preserve_order enabled.
-fn canonical(raw: &RawValue, depth: usize) -> io::Result<String> {
+fn canonical(text: &str) -> io::Result<String> {
+    serde_json::from_str::<serde::de::IgnoredAny>(text)?;
+    canonical_value(text.trim(), 0)
+}
+
+// Sorting independently of serde_json's map order gives the same text
+// with preserve_order enabled.
+fn canonical_value(text: &str, depth: usize) -> io::Result<String> {
     if depth >= 128 {
         return Err(invalid("VARIANT exceeds JSON nesting limit"));
     }
-    let text = raw.get();
     match text.as_bytes()[0] {
         b'{' => {
-            let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text)?;
+            let fields = json_slices::object(text)?;
             let mut parts = Vec::with_capacity(fields.len());
             for (key, value) in fields {
                 parts.push(format!(
                     "{}:{}",
                     serde_json::to_string(&key)?,
-                    canonical(value, depth + 1)?
+                    canonical_value(value, depth + 1)?
                 ));
             }
             Ok(format!("{{{}}}", parts.join(",")))
         }
         b'[' => {
-            let items: Vec<&RawValue> = serde_json::from_str(text)?;
-            let parts = items
+            let parts = json_slices::array(text)?
                 .into_iter()
-                .map(|item| canonical(item, depth + 1))
+                .map(|item| canonical_value(item, depth + 1))
                 .collect::<io::Result<Vec<_>>>()?;
             Ok(format!("[{}]", parts.join(",")))
         }

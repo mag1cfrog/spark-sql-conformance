@@ -28,7 +28,7 @@ parquet-variant = { version = "58.4", optional = true }
 parquet-variant-json = { version = "58.4", optional = true }
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"
 
 [target."cfg(unix)".dependencies]

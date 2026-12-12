@@ -40,16 +40,22 @@ def adapter(mode):
         if "views" in q:
             assert batch["suite"] == "apache" and q["views"]
             assert all(set(v) == {"name", "sql"} for v in q["views"])
-    if mode in ("variant_precision", "stream_variant_precision"):
+    if mode.removeprefix("stream_") in ("variant_precision", "variant_duplicate"):
         # Keep the decimal token out of Python's binary float conversion.
         case, = batch["cases"]
         reply = {"id": case["id"], "ansi": case["ansi"],
                  "result": {"names": ["price"], "types": ["variant"], "rows": [["price_token"]]}}
+        reply = json.dumps(reply)
+        if mode.endswith("variant_duplicate"):
+            reply = '{"result":{"names":["price"],"types":["variant"],"rows":[[0]]},' + reply[1:]
+            reply = reply.replace('"price_token"', "6.12")
+        else:
+            reply = reply.replace('"price_token"', "6.12000000000000001")
         if mode.startswith("stream_"):
             print(json.dumps({"ready": True}), flush=True)
+            print(reply)
         else:
-            reply = [reply]
-        print(json.dumps(reply).replace('"price_token"', '6.12000000000000001'))
+            print("[" + reply + "]")
         return
     if mode.startswith("stream_"):
         import os
@@ -198,6 +204,17 @@ class Cli(unittest.TestCase):
                 self.assertTrue(failure["ansi"])
                 if mode.endswith("variant_precision"):
                     self.assertIn("6.12000000000000001", failure["reason"])
+
+    def test_duplicate_variant_results_never_score(self):
+        for mode in ("variant_duplicate", "stream_variant_duplicate"):
+            with self.subTest(mode=mode):
+                flags = ("--stream-timeout-ms", "3000") if mode.startswith("stream_") else ()
+                run = self.run_cli("run", "--case", "variant-field-extractions.sql#11",
+                                   "--format", "json", *flags, "--", mode=mode)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                result = json.loads(run.stdout)
+                self.assertIn("duplicate", result["error"])
+                self.assertNotIn("summary", result)
 
     def test_input_modes_are_explicit_and_cannot_share_a_baseline(self):
         args = ("run", "--suite", "registered", "--case", "empty_rollup", "--format", "json")

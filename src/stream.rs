@@ -6,7 +6,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ struct Worker {
     child: Child,
     status: Option<ExitStatus>,
     written: Receiver<io::Result<()>>,
-    lines: Receiver<(Instant, io::Result<String>)>,
+    lines: Receiver<(Instant, io::Result<Line>)>,
     deadline: Deadline,
 }
 
@@ -52,7 +52,7 @@ impl Worker {
         });
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
-                if send.send((Instant::now(), line)).is_err() {
+                if send.send((Instant::now(), line.map(Line::new))).is_err() {
                     break;
                 }
             }
@@ -145,8 +145,23 @@ impl Drop for Worker {
 }
 
 #[derive(Debug)]
+struct Line {
+    text: String,
+    received: SystemTime,
+}
+
+impl Line {
+    fn new(text: String) -> Self {
+        Self {
+            text,
+            received: SystemTime::now(),
+        }
+    }
+}
+
+#[derive(Debug)]
 enum Event {
-    Line(String),
+    Line(Line),
     Exit(ExitStatus),
     Timeout,
 }
@@ -168,7 +183,7 @@ impl Deadline {
         self.end.saturating_duration_since(Instant::now())
     }
 
-    fn receive(&mut self, at: Instant, data: io::Result<String>) -> io::Result<Event> {
+    fn receive(&mut self, at: Instant, data: io::Result<Line>) -> io::Result<Event> {
         // A queued reply may already be on time even if remaining() is zero.
         // Count the next interval from the read, never from JSON decoding.
         if at > self.end {
@@ -184,11 +199,11 @@ impl Deadline {
 fn monitor(
     mut worker: Worker,
     count: usize,
-    send: mpsc::Sender<String>,
+    send: mpsc::Sender<Line>,
     cancelled: &AtomicBool,
 ) -> io::Result<Option<ExitStatus>> {
     let first = match worker.next(cancelled)? {
-        Event::Line(text) => text,
+        Event::Line(line) => line.text,
         Event::Exit(code) => {
             return Err(invalid(format!(
                 "adapter exited before readiness with {code}"
@@ -234,17 +249,27 @@ fn monitor(
 }
 
 fn decode<T: DeserializeOwned>(
-    lines: Receiver<String>,
+    lines: Receiver<Line>,
+    started: SystemTime,
     cases: &[Value],
     results: &mut Vec<Observation<T>>,
 ) -> io::Result<()> {
     for (i, line) in lines.into_iter().enumerate() {
         let case = &cases[i];
-        let obs: Observation<T> = super::wire::observation(&line)?;
+        let obs: Observation<T> = super::wire::observation(&line.text)?;
         if case["id"] != obs.id || case["ansi"] != obs.ansi {
             return Err(invalid(format!(
                 "streamed results must follow request order: expected {} ANSI={}, got {} ANSI={}",
                 case["id"], case["ansi"], obs.id, obs.ansi
+            )));
+        }
+        // Neither slow decoding nor later queries can extend this window.
+        if let Some(window) = obs.window_us
+            && !crate::window::contains(started, line.received, window)
+        {
+            return Err(invalid(format!(
+                "{} ANSI={}: invalid query window",
+                obs.id, obs.ansi
             )));
         }
         results.push(obs);
@@ -261,6 +286,7 @@ pub(super) fn run<T: DeserializeOwned>(
     loop {
         let input = serde_json::to_vec(&request)?;
         let cases = request["cases"].as_array_mut().unwrap();
+        let started = SystemTime::now();
         let worker = Worker::start(command, input, limit)?;
         let start = results.len();
         let cancelled = AtomicBool::new(false);
@@ -268,7 +294,7 @@ pub(super) fn run<T: DeserializeOwned>(
         let status = thread::scope(|scope| {
             let (send, lines) = mpsc::channel();
             let watcher = scope.spawn(|| monitor(worker, count, send, &cancelled));
-            if let Err(error) = decode(lines, cases, &mut results) {
+            if let Err(error) = decode(lines, started, cases, &mut results) {
                 cancelled.store(true, Ordering::Relaxed);
                 return Err(error);
             }
@@ -318,6 +344,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn streamed_query_windows_must_fit_between_worker_start_and_line_receipt() {
+        let at = |us| SystemTime::UNIX_EPOCH + Duration::from_micros(us);
+        for (window, valid) in [([10, 20], true), ([9, 18], false), ([11, 21], false)] {
+            let (tx, rx) = mpsc::channel();
+            let case = json!({"id":"q","ansi":true});
+            let mut reply = case.clone();
+            reply["unsupported"] = json!("test");
+            reply["window_us"] = json!(window);
+            tx.send(Line {
+                text: reply.to_string(),
+                received: at(20),
+            })
+            .unwrap();
+            drop(tx);
+            let mut results = Vec::new();
+            let check = decode::<Value>(rx, at(10), &[case], &mut results);
+            assert_eq!(check.is_ok(), valid, "{window:?}");
+            assert_eq!(results.len(), usize::from(valid));
+        }
+    }
+
+    #[test]
     fn decoding_a_backlog_does_not_extend_or_shorten_the_next_deadline() {
         let limit = Duration::from_millis(500);
         // Simulate a parser that resumes after all three lines were queued.
@@ -326,18 +374,18 @@ mod tests {
         let ready = start + Duration::from_millis(100);
         let first = ready + Duration::from_millis(450);
         assert!(matches!(
-            deadline.receive(ready, Ok("ready".into())),
+            deadline.receive(ready, Ok(Line::new("ready".into()))),
             Ok(Event::Line(_))
         ));
         assert!(deadline.remaining().is_zero());
         assert!(matches!(
-            deadline.receive(first, Ok("first".into())),
+            deadline.receive(first, Ok(Line::new("first".into()))),
             Ok(Event::Line(_))
         ));
         assert_eq!(deadline.end, first + limit);
         let late = first + Duration::from_millis(520);
         assert!(matches!(
-            deadline.receive(late, Ok("late".into())),
+            deadline.receive(late, Ok(Line::new("late".into()))),
             Ok(Event::Timeout)
         ));
     }

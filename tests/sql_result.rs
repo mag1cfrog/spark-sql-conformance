@@ -1,5 +1,59 @@
 use serde_json::{Value, json};
-use spark_sql_conformance::{Outcome, QueryResult, SqlResult, TypedRows, apache_queries};
+use spark_sql_conformance::{
+    Outcome, QueryResult, SparkSuite, SqlResult, TypedRows, apache_queries, documented_examples,
+};
+
+#[test]
+fn variant_numbers_score_the_same_through_both_rust_interfaces() -> std::io::Result<()> {
+    let id = "scalar.variant.parse_json/01";
+    let mut cases = documented_examples()?;
+    cases.cases.retain(|c| c.id == id);
+    let text = r#"{"b":0.8,"a":1.0}"#;
+    for cell in [
+        SqlResult::variant_cell(serde_json::from_str(text)?),
+        SqlResult::variant_json(text)?,
+    ] {
+        let typed = cases.run(|_| {
+            Ok::<_, std::io::Error>(Outcome::Success {
+                result: TypedRows {
+                    types: vec![json!("variant")],
+                    rows: vec![vec![cell.clone()]],
+                },
+            })
+        })?;
+        let shared = SparkSuite::documented().with_case(id).run(|_| {
+            Ok(SqlResult {
+                names: vec!["v".into()],
+                types: vec![json!("variant")],
+                rows: vec![vec![cell.clone()]],
+            })
+        })?;
+        assert_eq!((typed.passed(), shared.summary().passed), (2, 2));
+    }
+    Ok(())
+}
+
+#[test]
+fn variant_json_preserves_keys_and_rejects_ambiguous_objects() {
+    let text = r#"{"x":[{"$serde_json::private::RawValue":"6.12","v":6.12000000000000001}]}"#;
+    let result = QueryResult::try_from(SqlResult {
+        names: vec!["v".into()],
+        types: vec![json!("variant")],
+        rows: vec![vec![SqlResult::variant_json(text).unwrap()]],
+    })
+    .unwrap();
+    assert_eq!(result.rows[0][0].as_deref(), Some(text));
+    for invalid in [
+        r#"{"x":0,"\u0078":1}"#,
+        "[1,]",
+        "[0 1]",
+        r#"{"x":1,}"#,
+        "1 2",
+        "",
+    ] {
+        assert!(SqlResult::variant_json(invalid).is_err(), "{invalid}");
+    }
+}
 
 #[test]
 fn common_rows_match_apache_golden_text() -> Result<(), Box<dyn std::error::Error>> {

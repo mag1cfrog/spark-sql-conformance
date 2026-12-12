@@ -2,7 +2,9 @@
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
 mod baseline;
+mod json_slices;
 mod stream;
+mod window;
 mod wire;
 
 use std::error::Error;
@@ -165,7 +167,14 @@ fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
     })
 }
 
-fn batch(mut command: Command, input: Vec<u8>) -> Result<Vec<u8>, Box<dyn Error>> {
+struct Batch {
+    output: Vec<u8>,
+    window: std::ops::RangeInclusive<SystemTime>,
+}
+
+fn batch(mut command: Command, input: Vec<u8>) -> Result<Batch, Box<dyn Error>> {
+    // Only the adapter's lifetime can contain a reported query window.
+    let start = SystemTime::now();
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -175,12 +184,16 @@ fn batch(mut command: Command, input: Vec<u8>) -> Result<Vec<u8>, Box<dyn Error>
     // Drain stdout while sending the batch, even if both exceed the pipe buffers.
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let output = child.wait_with_output()?;
+    let end = SystemTime::now();
     let sent = writer.join().map_err(|_| "adapter input thread failed")?;
     if !output.status.success() {
         return Err(format!("adapter exited with {}", output.status).into());
     }
     sent?;
-    Ok(output.stdout)
+    Ok(Batch {
+        output: output.stdout,
+        window: start..=end,
+    })
 }
 
 fn run<E: Expectation + Serialize>(
@@ -203,19 +216,16 @@ where
     }
     let request = options.inputs.request(&suite, name)?;
     let mut command = executor.command(&suite.spark_version);
-    let start = SystemTime::now();
-    let replies: Vec<Observation<Reply<E::Output>>> = if let Some(limit) = options.stream_timeout {
-        stream::run(&mut command, request, limit)?
+    let (replies, window) = if let Some(limit) = options.stream_timeout {
+        let start = SystemTime::now();
+        let replies = stream::run(&mut command, request, limit)?;
+        (replies, start..=SystemTime::now())
     } else {
         let input = serde_json::to_vec(&request)?;
         drop(request);
-        let output = batch(command, input)?;
-        serde_json::from_slice::<Vec<&serde_json::value::RawValue>>(&output)?
-            .into_iter()
-            .map(|raw| wire::observation(raw.get()))
-            .collect::<io::Result<_>>()?
+        let batch = batch(command, input)?;
+        (wire::batch(&batch.output)?, batch.window)
     };
-    let end = SystemTime::now();
     let observations = replies
         .into_iter()
         .map(normalize)
@@ -231,7 +241,7 @@ where
         options.profile,
         options.inputs,
         &observations,
-        start..=end,
+        window,
     )?))
 }
 

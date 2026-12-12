@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{
     Expectation, InputMode, Observation, Outcome, Profile, RunReport, SetupFailure, SqlResult,
     Suite, SuiteReport, View, apache_queries, documented_examples, registered_queries,
-    runner::micros,
+    window::micros,
 };
 
 /// One query and the complete ordered list of tables it needs. Only the

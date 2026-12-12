@@ -7,11 +7,13 @@ mod coverage;
 mod documented;
 mod inputs;
 mod isolation;
+mod json_slices;
 mod report;
 mod run_report;
 mod runner;
 mod spark_suite;
 mod sql_result;
+mod window;
 
 #[cfg(feature = "arrow")]
 pub use arrow::{ArrowResult, FromArrow, inputs::ArrowTable};
