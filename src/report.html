@@ -41,7 +41,7 @@ pre { background: #f1f5f6; padding: 10px; border-radius: 6px; max-height: 360px;
 <header><h1>Spark SQL conformance</h1><b id="profile"></b></header>
 <section class="scores" id="scores"></section>
 <div id="rules"></div>
-<section>
+<section id="results">
 <header class="pad"><h2>Query results</h2><small id="count" aria-live="polite"></small></header>
 <form id="filters">
 <input type="search" id="search" placeholder="Search SQL, case ID or failure" aria-label="Search query results">
@@ -136,9 +136,11 @@ function matches(q, status) {
     if (status === "names") return q.column_names_only;
     return q.failure?.kind === status;
 }
+el("results").hidden = cases.length === 0;
 for (const [key, label] of Object.entries(labels)) {
     const n = cases.filter(q => matches(q, key)).length;
-    if (n) el("status").add(new Option(label + " (" + fmt(n) + ")", key));
+    // Default to failures only when there are failed queries to inspect.
+    if (n) el("status").add(new Option(label + " (" + fmt(n) + ")", key, key === "failed"));
 }
 function renderCase(q) {
     const details = add(el("cases"), "details", "");
@@ -174,14 +176,13 @@ function render(index) {
     const pages = Math.ceil(found.length / size);
     el("cases").replaceChildren();
     found.slice(page * size, (page + 1) * size).forEach(renderCase);
-    el("count").textContent = fmt(found.length) + " matching executions";
+    el("count").textContent = fmt(found.length) + (found.length === 1 ? " matching execution" : " matching executions");
     el("page").textContent = pages ? "Page " + (page + 1) + " of " + pages : "No matching cases";
     el("prev").disabled = page === 0;
     el("next").disabled = page + 1 >= pages;
 }
 function reset() {
     el("filters").reset();
-    el("status").value = summary.total === summary.passed ? "all" : "failed";
     render(0);
 }
 el("filters").onsubmit = event => event.preventDefault();

@@ -566,6 +566,8 @@ class Cli(unittest.TestCase):
         result = self.run_cli("run", "--case", "empty_rollup", "--baseline", str(path), "--", mode="broken")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Runner error: 2", result.stdout)
+        self.assertIn("Unchanged failures: 2", result.stdout)
+        self.assertEqual(result.stderr.count("empty_rollup ANSI="), 2)
         reference = self.run_cli("reference", "--baseline", str(path))
         self.assertEqual(reference.returncode, 2)
         self.assertIn("does not accept --baseline", reference.stderr)
@@ -760,6 +762,8 @@ class Cli(unittest.TestCase):
                 r = self.run_cli("run", "--case", "empty_rollup", "--baseline", str(path), "--",
                                  mode=mode)
                 self.assertEqual(r.returncode, 0 if mode == "input_error" else 1, r.stderr)
+                self.assertIn("Unchanged failures: 2", r.stdout)
+                self.assertEqual(r.stderr.count("empty_rollup ANSI="), 0 if mode == "input_error" else 2)
 
     def test_reference_rejects_an_external_executor(self):
         result = self.run_cli("reference")
