@@ -4,6 +4,8 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+  schedule:
+    - cron: '17 6 * * 1'
 
 permissions:
   contents: read
@@ -45,6 +47,7 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
+      java: ${{ github.event_name != 'pull_request' || steps.paths.outputs.java == 'true' }}
       spark: ${{ github.event_name != 'pull_request' || steps.paths.outputs.spark == 'true' }}
     steps:
       - uses: dorny/paths-filter@v4
@@ -52,6 +55,10 @@ jobs:
         id: paths
         with:
           filters: |
+            java:
+              - '.github/ApacheProbe.java'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/release-plz.yml'
             spark:
               - 'src/**'
               - 'fixtures/**'
@@ -99,6 +106,18 @@ jobs:
           python3 -B fixtures/import_apache.py "$sql_tests" --check
       - name: Check all suites with PySpark
         run: cargo run --locked -- reference --profile full
+
+      - name: Cross-check the Apache suite from Java
+        if: needs.changes.outputs.java == 'true'
+        run: |
+          SPARK_HOME=$(uv run --no-project --with 'pyspark==4.2.0' python -c \
+            'import pathlib, pyspark; print(pathlib.Path(pyspark.__file__).parent)')
+          export SPARK_HOME
+          mkdir -p target/java
+          javac -proc:none -cp "$SPARK_HOME/jars/*" -d target/java .github/ApacheProbe.java
+          jar cf target/apache-probe.jar -C target/java .
+          cargo run --locked -- run --suite apache --profile full -- \
+            "$SPARK_HOME/bin/spark-submit" --class ApacheProbe "$PWD/target/apache-probe.jar"
 
   required:
     name: CI passed
