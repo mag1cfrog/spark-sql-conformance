@@ -40,9 +40,10 @@ spark-sql-conformance run --profile data --format json \
   -- ./my-engine > baseline.json
 ```
 
-A first run with mismatches exits with code 1. Review the failures and
-fix any runner errors before committing the baseline. Exit code 2 means
-there is no usable report.
+A first run with mismatches exits with code 1. Review the
+[failure kinds](reports.md#failure-kinds) and resolve any `engine_error`,
+`timeout` or `runner_error` before committing the baseline. Exit code 2
+means there is no usable report.
 
 ## Check a new build
 
@@ -51,11 +52,12 @@ spark-sql-conformance run --profile data --baseline baseline.json \
   --format json -- ./my-engine > current.json
 ```
 
-Use the same profile, suite, case and ANSI selection. Each suite's SHA-256
-hash covers the selected SQL, expected answers, inputs, Spark version
-and session time zone. The CLI rejects a different selection or changed
-reference data with exit code 2. Reports saved before profiles existed
-are valid only for `full`.
+Keep separate baselines for SQL and Arrow inputs. Use the same profile,
+suite, case and ANSI selection. Each suite's SHA-256 hash covers the
+selected SQL, expected answers, inputs, Spark version and session time
+zone. For Arrow runs it also covers the selected IPC streams. The CLI
+rejects a mismatch with exit code 2. Older reports without `input_mode`
+use SQL. A missing `profile` means `full`.
 
 ## Interpret the comparison
 
@@ -67,11 +69,16 @@ The report still shows the score for the selected profile. The
 | `regressions` | Previously passed, now fails |
 | `fixes` | Previously failed, now passes |
 | `changed_failures` | Still fails, with a different failure kind |
-| `unchanged_failures` | Count of cases that still fail in the same way |
+| `unchanged_failures` | Number of cases with the same failure kind in both runs |
 
-The command exits with code 1 for a regression, a changed failure kind
-or any current runner error. It exits with 0 if the only remaining
-failures match the baseline. A change in reason text alone leaves the
-verdict unchanged. Text output omits repeated known failures.
+With `--baseline`, the CLI exits with 1 if any case regresses, changes
+failure kind or reports `engine_error`, `timeout` or `runner_error`.
+In text mode, the CLI prints these failures to stderr. All other
+completed comparisons exit with 0.
+
+For example, a repeated `timeout` and a repeated `input_error` both
+count toward `unchanged_failures`, even if the reason text changes.
+Both lower the score. Only the `timeout` fails the baseline check and
+appears on stderr in text mode.
 
 `reference` always requires every selected case to pass.

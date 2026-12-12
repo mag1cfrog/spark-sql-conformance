@@ -7,11 +7,124 @@ and Arrow](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
 The [user guide](https://mag1cfrog.github.io/spark-sql-conformance/)
 covers the CLI and [test suites](https://mag1cfrog.github.io/spark-sql-conformance/suites/).
 
+If you use [0.1.0 from crates.io](https://docs.rs/spark-sql-conformance/0.1.0/),
+start with [the registered queries](#run-the-registered-queries).
+That release provides a separate callback for each collection.
+
+## Run all three collections
+
+To try `SparkSuite` from source, add the local checkout to your engine's
+test dependencies. These commands assume you cloned
+[spark-sql-conformance](https://github.com/mag1cfrog/spark-sql-conformance)
+next to your engine.
+
 ```sh
-cargo add --dev spark-sql-conformance serde_json
+cargo add --dev --path ../spark-sql-conformance
+cargo add --dev serde_json
 ```
 
+`SparkSuite::all()` sends each query to the same callback. This example
+checks the rows and types of queries that Spark ran successfully.
+Use `Profile::Full` to include column names and expected SQL errors.
+
+```rust
+use spark_sql_conformance::{ExecutionError, Profile, SparkSuite, SqlResult, View};
+use std::io;
+
+trait Session {
+    async fn reset(&mut self, ansi: bool, timezone: &str, tables: &[View]) -> Result<(), ExecutionError>;
+    async fn query(&mut self, sql: &str) -> Result<SqlResult, String>;
+}
+
+async fn check(session: &mut impl Session) -> io::Result<()> {
+    let report = SparkSuite::all()
+        .with_profile(Profile::Data)
+        .run_async(async |case| {
+            if case.reset_session() {
+                session.reset(case.ansi(), case.timezone(), case.tables()).await?;
+            }
+            session.query(case.sql()).await.map_err(ExecutionError::sql)
+        }).await?;
+    report.print_summary();
+    report.write_json("results.json")?;
+    report.write_html("report.html")?;
+    if !report.is_success() {
+        return Err(io::Error::other("Spark SQL checks failed. See report.html"));
+    }
+    Ok(())
+}
+```
+
+Call `check(&mut session).await?` from your test. The runner returns a
+report even when every query fails. The helper saves both files before
+checking the score, so you can inspect failures in `report.html`.
+
+The trait describes the session in this example. You can call your
+engine directly inside the closure. For a synchronous engine use `run`.
+For Arrow batches, return `Ok(arrow_result!(arrow_ipc, schema, batches)?)`.
+For other engines, return `SqlResult` with the
+[same names, types and rows as the CLI](https://mag1cfrog.github.io/spark-sql-conformance/protocol/).
+
+On reset, clear the old views, apply ANSI mode and the time zone, then
+register each view in order. A setup failure blocks the remaining cases
+that share those inputs. All blocked cases count as failures. Read
+`case.sql()` just before execution. That starts the clock check. Call
+`case.finish_query()` after collecting rows to exclude conversion time.
+
+Only `ExecutionError::sql` and `ExecutionError::condition` can match a
+Spark error. Use `condition("DIVIDE_BY_ZERO", error)` when the engine
+exposes a structured equivalent. The report keeps the original message.
+Pass planned Spark types with `with_types` for documented queries that
+failed after planning.
+
+Use `ExecutionError::input` when the engine rejects a view or a table.
+Use `ExecutionError::setup` if the harness cannot prepare the session.
+Both block the remaining queries that share the setup. The report counts
+the former as input errors and the latter as runner errors.
+
+## Recover after a failed query
+
+Add `.with_panic_isolation()` to `SparkSuite` to catch unwinding panics.
+Add `.with_timeout(std::time::Duration::from_secs(30))` to bound each
+callback, including setup. A pending future is dropped on timeout.
+After an engine error or timeout, `case.reset_session()` is true on the
+next call. Discard the old session before continuing.
+
+Blocking code can only be marked late when it returns. To interrupt a
+blocked process or recover from a native abort, use the
+[streaming CLI](https://mag1cfrog.github.io/spark-sql-conformance/protocol/#stream-results).
+
+To reproduce one failure, add `.with_case("empty_rollup").with_ansi(true)`
+before `run_async`. An empty selection returns an error.
+
+## Load input tables from Arrow
+
+By default your engine runs the SQL that defines each view. If that
+step fails, enable the `arrow` feature and add `.with_arrow_inputs()`
+before `run_async`. The crate bundles the rows Spark produced for each
+view, so you can run the original query without starting Spark.
+
+On reset, loop over `case.tables()`. For each `ArrowTable`, call
+`let (schema, batches) = arrow_input!(arrow_ipc, table)?;` with your
+engine's IPC module. If the engine reads IPC streams directly, pass it
+`table.ipc()`. Keep the schema even for empty tables. Empty tables and
+tables with TIME or year-month intervals carry the original Spark schema
+in the Arrow schema metadata under `spark_schema`. For example, the
+`time64[ns]` column in `trunc_time_view` holds Spark `time(6)` values.
+
+Register `table.name` using the same case rules as your SQL parser.
+For example, a query that reads `testData` might look up `testdata`.
+Return query results as usual. The report marks this run as `arrow`.
+Use the default `sql` mode to include view creation in the test.
+
 ## Run the registered queries
+
+For version 0.1.0, add the published crate and the JSON serializer.
+Skip this step if you already added the local checkout.
+
+```sh
+cargo add --dev spark-sql-conformance@0.1.0 serde_json
+```
 
 This helper takes a mutable reference to your UTC session. Implement
 `Engine` for your session type and call `check(&mut session)?` from a
@@ -80,14 +193,33 @@ produced a report.
 
 ## Compare Arrow batches
 
-For Arrow 58, enable the optional `arrow` feature.
+With version 0.1.0 and Arrow 58, follow the
+[single-query example](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
+For IPC across Arrow versions, enable `arrow` on the local checkout.
 
 ```sh
-cargo add --dev spark-sql-conformance --features arrow
+cargo add --dev --path ../spark-sql-conformance --features arrow
 ```
 
-Use `Outcome::from_batch` for one batch or `Outcome::from_arrow` with
-a schema and zero or more batches. For documented examples,
+Use `arrow_result!(arrow_ipc, schema, &batches)?.into_outcome()` inside
+a single-suite callback. Pass the IPC module from your engine's Arrow
+version. The macro writes an uncompressed stream in memory and the
+checker decodes it. Keep the executed schema even for zero batches.
+If you have the stream already, use `ArrowResult::from_ipc(bytes)?`.
+The IPC path preserves unsigned integers. An engine returning `UInt64`
+where Spark expects `long` gets a type mismatch. Use `with_types` on
+the Arrow result to supply TIME precision, interval qualifiers or string
+collations from the engine. Put `serde_json::Value::Null` in positions to infer.
+
+Durations keep their original units unless you supply a Spark interval
+type. Conversion to microseconds must be exact. The IPC path preserves
+`24:00:00` as distinct from midnight and keeps Arrow union tags and
+values. A union has its own type and cannot pass as Spark VARIANT.
+
+For Arrow 58 you can skip serialization. Use `Outcome::from_batch`
+for one batch or `Outcome::from_arrow` with a schema and zero or more
+batches. These direct conversions reject unsigned integers when the
+suite expects a Spark type. For documented examples,
 `Outcome::from_arrow_with_types` accepts the engine's Spark JSON types
 when the Arrow schema cannot express them. Get the types from the
 executed plan. Copying reference types would hide type mismatches.

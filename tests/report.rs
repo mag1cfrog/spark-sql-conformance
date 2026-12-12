@@ -11,6 +11,19 @@ use spark_sql_conformance::{
 type TestResult = Result<(), Box<dyn Error>>;
 
 #[test]
+fn failure_kinds_keep_their_0_1_discriminants() {
+    use FailureKind::*;
+    let original = [
+        ValueMismatch,
+        TypeMismatch,
+        ErrorMismatch,
+        Unsupported,
+        RunnerError,
+    ];
+    assert_eq!(original.map(|kind| kind as usize), [0, 1, 2, 3, 4]);
+}
+
+#[test]
 fn mixed_batch_counts_every_case_once_in_suite_order() -> TestResult {
     let mut suite = registered_queries()?;
     suite.cases.truncate(8);
@@ -156,6 +169,41 @@ fn reported_types_matter_for_successes_and_matching_error_conditions() -> TestRe
 }
 
 #[test]
+fn apache_error_types_are_optional_when_the_reference_omits_them() -> TestResult {
+    use spark_sql_conformance::{ExecutionError, SparkSuite, SqlResult};
+
+    let id = "try_element_at.sql#1";
+    let mut suite = apache_queries()?;
+    suite.cases.retain(|case| case.id == id);
+    for (condition, passed) in [("INVALID_INDEX_OF_ZERO", 1), ("WRONG_CONDITION", 0)] {
+        let legacy = suite.run(|_| {
+            Ok::<_, &'static str>(Outcome::Failure {
+                error: condition.into(),
+                types: vec![json!("integer")],
+            })
+        })?;
+        let shared = SparkSuite::apache().with_case(id).run::<SqlResult>(|_| {
+            Err(ExecutionError::sql(condition).with_types([json!("integer")]))
+        })?;
+        assert_eq!(legacy.passed(), passed);
+        assert_eq!(legacy.summary(), *shared.summary());
+    }
+    // A reference that actually records types still requires them.
+    let Outcome::Failure { types, .. } = &mut suite.cases[0].expected else {
+        panic!("expected an Apache SQL error")
+    };
+    types.push(json!("integer"));
+    let mismatch = suite.run(|_| {
+        Ok::<_, &'static str>(Outcome::Failure {
+            error: "INVALID_INDEX_OF_ZERO".into(),
+            types: vec![json!("long")],
+        })
+    })?;
+    assert_eq!(mismatch.summary().type_mismatch, 1);
+    Ok(())
+}
+
+#[test]
 fn an_entry_with_two_different_outcomes_is_invalid() {
     let entry = json!({"id":"x","ansi":false,"unsupported":"feature","error":"OTHER"});
     assert!(serde_json::from_value::<Observation<QueryResult>>(entry).is_err());
@@ -246,5 +294,60 @@ fn stored_reports_must_be_internally_consistent() -> TestResult {
     let mut duplicate = saved;
     duplicate["failures"][1] = duplicate["failures"][0].clone();
     assert!(serde_json::from_value::<spark_sql_conformance::Report>(duplicate).is_err());
+    Ok(())
+}
+
+#[test]
+fn summary_only_scoring_has_the_same_scores_failures_and_baseline() -> TestResult {
+    use spark_sql_conformance::{InputMode, Profile, RunReport, SuiteReport};
+
+    let now = SystemTime::now();
+    let suite = registered_queries()?;
+    let first = &suite.cases[0];
+    let mut result = json!(first.expected);
+    result["schema"][0]["name"] = json!("renamed");
+    let observations = [Observation {
+        id: first.id.clone(),
+        ansi: first.ansi,
+        window_us: None,
+        outcome: Outcome::Success {
+            result: serde_json::from_value::<QueryResult>(result)?,
+        },
+    }];
+    for profile in [Profile::Full, Profile::Schema, Profile::Data] {
+        let check = |details| {
+            let score = if details {
+                SuiteReport::check
+            } else {
+                SuiteReport::check_summary
+            };
+            RunReport::from_suites(vec![score(
+                "registered",
+                registered_queries()?,
+                profile,
+                InputMode::Sql,
+                &observations,
+                now..=now,
+            )?])
+        };
+        let full = check(true)?;
+        let compact = check(false)?;
+        assert_eq!(json!(full), json!(compact));
+        assert_eq!(compact.row_comparison().column_names_only, 1);
+        let cases = |run: &RunReport| -> serde_json::Value {
+            let html = run.to_html();
+            let payload = html
+                .split_once(r#"id="report">"#)
+                .unwrap()
+                .1
+                .split_once("</script>")
+                .unwrap()
+                .0;
+            let mut report: serde_json::Value = serde_json::from_str(payload).unwrap();
+            report["suites"][0]["cases"].take()
+        };
+        assert_eq!(cases(&full).as_array().unwrap().len(), suite.cases.len());
+        assert_eq!(cases(&compact), json!([]));
+    }
     Ok(())
 }

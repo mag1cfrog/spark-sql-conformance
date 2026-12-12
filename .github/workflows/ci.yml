@@ -104,6 +104,8 @@ jobs:
           sql_tests=target/spark/sql/core/src/test/resources/sql-tests
           python3 -B fixtures/apache_inventory.py --check "$sql_tests" --require-complete
           python3 -B fixtures/import_apache.py "$sql_tests" --check
+      - name: Rebuild the Arrow input tables with PySpark
+        run: uv run --script fixtures/capture_arrow_inputs.py --check
       - name: Check all suites with PySpark
         run: cargo run --locked -- reference --profile full
 

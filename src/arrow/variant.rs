@@ -6,6 +6,8 @@ use parquet_variant::Variant;
 use parquet_variant_json::VariantToJson;
 use serde_json::Value;
 
+use crate::SqlResult;
+
 pub(super) fn json_type(fields: &Fields) -> Result<Value, ArrowError> {
     let [value, metadata] = fields.as_ref() else {
         return Err(ArrowError::SchemaError(
@@ -33,5 +35,7 @@ pub(super) fn value(data: &StructArray, row: usize) -> Result<Value, ArrowError>
             "missing VARIANT buffer in a non-null row".into(),
         ));
     }
-    Variant::try_new(metadata.value(row), value.value(row))?.to_json_value()
+    let variant = Variant::try_new(metadata.value(row), value.value(row))?;
+    SqlResult::variant_json(&variant.to_json_string()?)
+        .map_err(|e| ArrowError::CastError(format!("invalid VARIANT: {e}")))
 }

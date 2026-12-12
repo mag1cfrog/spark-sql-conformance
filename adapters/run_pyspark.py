@@ -22,6 +22,28 @@ from pyspark.sql.functions import unix_micros
 from pyspark.sql.types import ArrayType, BinaryType, MapType, StructType
 
 
+def variant_cell(raw):
+    # Keep the original JSON text if Python would round a number on output.
+    def number(token):
+        if not any(c in token for c in ".eE"):
+            integer = int(token)
+            if -(2**63) <= integer < 2**64:
+                return integer
+        else:
+            value = float(token)
+            if decimal.Decimal(str(value)) == decimal.Decimal(token):
+                return value
+        raise ArithmeticError
+
+    try:
+        decoded = json.loads(raw, parse_float=number, parse_int=number)
+    except ArithmeticError:
+        return {"$variant": raw}
+    if decoded is None or (isinstance(decoded, dict) and decoded.keys() == {"$variant"}):
+        return {"$variant": decoded}
+    return decoded
+
+
 # Encode nested values using the documented suite format.
 def value(v, typ):
     if v is None:
@@ -46,7 +68,7 @@ def value(v, typ):
     if isinstance(v, (int, str, bool)):
         return v
     if hasattr(v, "toJson"):
-        return json.loads(v.toJson())
+        return variant_cell(v.toJson())
     raise TypeError("No ordinary value comparator for this type")
 
 

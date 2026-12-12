@@ -2,85 +2,29 @@
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
 mod baseline;
-mod coverage;
+mod json_slices;
+mod stream;
+mod window;
+mod wire;
 
 use std::error::Error;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use baseline::Baseline;
-use coverage::{Coverage, RowComparison};
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::json;
+
 use spark_sql_conformance::{
-    Case, Expectation, FailureKind, Observation, Profile, Report, Suite, Summary, apache_queries,
-    documented_examples, registered_queries,
+    Case, Expectation, FailureKind, InputMode, Observation, Outcome, Profile, REPORT_VERSION,
+    RunReport, SqlResult, Suite, SuiteReport, apache_queries, documented_examples,
+    registered_queries,
 };
-
-fn request<T>(suite: &Suite<T>, name: &str) -> Value {
-    let cases: Vec<_> = suite.cases.iter().map(Case::query).collect();
-    let mut batch = json!({
-        "spark_version": suite.spark_version,
-        "timezone": suite.timezone,
-        "tables": suite.tables,
-        "cases": cases,
-    });
-    if name != "registered" {
-        batch["suite"] = json!(name);
-    }
-    batch
-}
-
-// Compute this separately from the executor request. Expected answers must
-// affect baseline identity without being sent to the engine.
-fn suite_sha256<T: Serialize>(suite: &Suite<T>, profile: Profile) -> serde_json::Result<String> {
-    let cases = suite
-        .cases
-        .iter()
-        .map(|case| (case.query(), &case.expected))
-        .collect::<Vec<_>>();
-    let mut data =
-        serde_json::to_value((&suite.spark_version, &suite.timezone, &suite.tables, cases))?;
-    // Keep the legacy hash when every case still requires ordered rows.
-    if suite.cases.iter().any(|case| case.unordered) {
-        let flags: Vec<_> = suite.cases.iter().map(|case| case.unordered).collect();
-        data = json!([flags, data]);
-    }
-    // Keep pre-profile full baselines valid. Older checkers must also reject
-    // a data or schema baseline even for a selection with no error cases.
-    if profile != Profile::Full {
-        data = json!([profile, data]);
-    }
-    data.sort_all_objects();
-    let digest = Sha256::digest(serde_json::to_vec(&data)?);
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-#[derive(Deserialize, Serialize)]
-struct SuiteReport {
-    name: String,
-    spark_version: String,
-    suite_sha256: String,
-    #[serde(skip_deserializing)]
-    coverage: Coverage,
-    #[serde(skip_deserializing)]
-    row_comparison: RowComparison,
-    #[serde(
-        skip_deserializing,
-        skip_serializing_if = "Vec::is_empty",
-        rename = "cases"
-    )]
-    details: Vec<Value>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    tables: Option<std::collections::BTreeMap<String, String>>,
-    #[serde(flatten)]
-    report: Report,
-}
 
 enum Executor {
     Reference,
@@ -128,10 +72,12 @@ enum Format {
 
 #[derive(Default)]
 struct Options {
+    inputs: InputMode,
     profile: Profile,
     format: Format,
     id: Option<String>,
     ansi: Option<bool>,
+    stream_timeout: Option<Duration>,
 }
 
 impl Options {
@@ -142,26 +88,92 @@ impl Options {
     }
 }
 
-fn run<E: Expectation + Serialize>(
-    executor: &Executor,
-    name: &'static str,
-    mut suite: Suite<E>,
-    options: &Options,
-    baseline: Option<&Baseline>,
-) -> Result<Option<SuiteReport>, Box<dyn Error>>
-where
-    E::Output: DeserializeOwned + Serialize,
-{
-    suite.cases.retain(|case| options.includes(case));
-    if suite.cases.is_empty() {
-        return Ok(None);
+// Adapters can use one result shape across collections. Keep accepting
+// responses from existing executors, including the bundled Spark capture.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Reply<T> {
+    Common(SqlResult),
+    Arrow {
+        ipc_base64: String,
+        types: Option<Vec<serde_json::Value>>,
+    },
+    Legacy(T),
+}
+
+#[cfg(feature = "arrow")]
+fn decode_ipc(encoded: String, types: Option<Vec<serde_json::Value>>) -> io::Result<SqlResult> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use spark_sql_conformance::ArrowResult;
+
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let result = ArrowResult::from_ipc(bytes)?;
+    match types {
+        Some(types) => result.with_types(types),
+        None => result,
     }
-    let suite_sha256 = suite_sha256(&suite, options.profile)?;
-    if let Some(previous) = baseline {
-        previous.check(name, &suite, &suite_sha256)?;
-    }
-    let input = serde_json::to_vec(&request(&suite, name))?;
-    let mut command = executor.command(&suite.spark_version);
+    .into_sql_result()
+}
+
+fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
+    observation: Observation<Reply<T>>,
+) -> io::Result<Observation<T>> {
+    let Observation {
+        id,
+        ansi,
+        window_us,
+        outcome,
+    } = observation;
+    let outcome = match outcome {
+        Outcome::Success { result } => match result {
+            Reply::Legacy(rows) => Outcome::Success { result: rows },
+            Reply::Common(rows) => {
+                rows.into_outcome()
+                    .unwrap_or_else(|error| Outcome::RunnerError {
+                        reason: error.to_string(),
+                    })
+            }
+            Reply::Arrow { ipc_base64, types } => {
+                #[cfg(not(feature = "arrow"))]
+                {
+                    let _ = (ipc_base64, types);
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Arrow IPC replies require building the CLI with --features arrow",
+                    ));
+                }
+                #[cfg(feature = "arrow")]
+                decode_ipc(ipc_base64, types)
+                    .and_then(SqlResult::into_outcome)
+                    .unwrap_or_else(|error| Outcome::RunnerError {
+                        reason: format!("Arrow IPC result: {error}"),
+                    })
+            }
+        },
+        Outcome::Failure { error, types } => Outcome::Failure { error, types },
+        Outcome::Unsupported { reason } => Outcome::Unsupported { reason },
+        Outcome::InputError { reason } => Outcome::InputError { reason },
+        Outcome::EngineError { reason } => Outcome::EngineError { reason },
+        Outcome::Timeout { reason } => Outcome::Timeout { reason },
+        Outcome::RunnerError { reason } => Outcome::RunnerError { reason },
+    };
+    Ok(Observation {
+        id,
+        ansi,
+        window_us,
+        outcome,
+    })
+}
+
+struct Batch {
+    output: Vec<u8>,
+    window: std::ops::RangeInclusive<SystemTime>,
+}
+
+fn batch(mut command: Command, input: Vec<u8>) -> Result<Batch, Box<dyn Error>> {
+    // Only the adapter's lifetime can contain a reported query window.
     let start = SystemTime::now();
     let mut child = command
         .stdin(Stdio::piped())
@@ -178,26 +190,59 @@ where
         return Err(format!("adapter exited with {}", output.status).into());
     }
     sent?;
-    let observations: Vec<Observation<E::Output>> = serde_json::from_slice(&output.stdout)?;
-    let report = suite
-        .with_profile(options.profile)
-        .check_batch(&observations, start, end)?;
-    let (coverage, row_comparison, details) = Coverage::for_suite(
-        &suite,
-        &report,
+    Ok(Batch {
+        output: output.stdout,
+        window: start..=end,
+    })
+}
+
+fn run<E: Expectation + Serialize>(
+    executor: &Executor,
+    name: &'static str,
+    mut suite: Suite<E>,
+    options: &Options,
+    baseline: Option<&Baseline>,
+) -> Result<Option<SuiteReport>, Box<dyn Error>>
+where
+    E::Output: DeserializeOwned + Serialize + TryFrom<SqlResult, Error = std::io::Error>,
+{
+    suite.cases.retain(|case| options.includes(case));
+    if suite.cases.is_empty() {
+        return Ok(None);
+    }
+    if let Some(previous) = baseline {
+        let suite_sha256 = options.inputs.suite_sha256(&suite, options.profile)?;
+        previous.check(name, &suite, &suite_sha256)?;
+    }
+    let request = options.inputs.request(&suite, name)?;
+    let mut command = executor.command(&suite.spark_version);
+    let (observations, window) = if let Some(limit) = options.stream_timeout {
+        let start = SystemTime::now();
+        let observations = stream::run(&mut command, request, limit)?;
+        (observations, start..=SystemTime::now())
+    } else {
+        let input = serde_json::to_vec(&request)?;
+        drop(request);
+        let batch = batch(command, input)?;
+        let observations = wire::batch(&batch.output)?
+            .into_iter()
+            .map(normalize)
+            .collect::<io::Result<Vec<_>>>()?;
+        (observations, batch.window)
+    };
+    let check = if options.format == Format::Html {
+        SuiteReport::check
+    } else {
+        SuiteReport::check_summary
+    };
+    Ok(Some(check(
+        name,
+        suite,
+        options.profile,
+        options.inputs,
         &observations,
-        options.format == Format::Html,
-    );
-    Ok(Some(SuiteReport {
-        coverage,
-        row_comparison,
-        details,
-        tables: (options.format == Format::Html).then_some(suite.tables),
-        name: name.into(),
-        spark_version: suite.spark_version,
-        suite_sha256,
-        report,
-    }))
+        window,
+    )?))
 }
 
 const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
@@ -207,15 +252,14 @@ const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
   --suite registered|documented|apache|all    Both commands default to all
   --profile data|schema|full                   Default full. Data ignores top-level names.
                                                Data and schema skip expected SQL errors.
+  --inputs sql|arrow                           Default sql. Arrow requires --features arrow.
   --case ID                                    Exact case ID
   --ansi true|false                            Select one ANSI setting
-  --baseline FILE                              Compare run with a saved JSON report
+  --stream-timeout-ms N                        Ordered JSON Lines with a per-case deadline\n  --baseline FILE                              Compare run with a saved JSON report
   --format text|json|html                      Default is text
 
 The reference command runs the bundled PySpark adapter with uv and Java.
 Omitting run keeps the original registered default. Program arguments pass through unchanged.";
-
-const REPORT_VERSION: u32 = 1;
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
@@ -243,6 +287,36 @@ fn main() -> ExitCode {
                 Some("full") => Profile::Full,
                 _ => return usage_error("expected --profile data, schema or full"),
             };
+        } else if arg == "--inputs" {
+            args.next();
+            options.inputs = match args.next().as_deref().and_then(|s| s.to_str()) {
+                Some("sql") => InputMode::Sql,
+                Some("arrow") if reference => {
+                    return usage_error("reference always uses SQL inputs");
+                }
+                #[cfg(feature = "arrow")]
+                Some("arrow") => InputMode::Arrow,
+                #[cfg(not(feature = "arrow"))]
+                Some("arrow") => {
+                    return usage_error("--inputs arrow requires building with --features arrow");
+                }
+                _ => return usage_error("expected --inputs sql or arrow"),
+            };
+        } else if arg == "--stream-timeout-ms" {
+            if reference {
+                return usage_error("reference requires the batch protocol");
+            }
+            args.next();
+            let Some(ms) = args
+                .next()
+                .and_then(|v| v.into_string().ok())
+                .and_then(|v| v.parse::<std::num::NonZeroU32>().ok())
+            else {
+                return usage_error(
+                    "expected --stream-timeout-ms with a positive number of milliseconds",
+                );
+            };
+            options.stream_timeout = Some(Duration::from_millis(ms.get().into()));
         } else if arg == "--baseline" {
             if reference {
                 return usage_error(
@@ -311,10 +385,19 @@ fn main() -> ExitCode {
     };
 
     let json = options.format == Format::Json;
+    #[cfg(unix)]
+    if options.stream_timeout.is_some()
+        && let Err(error) = stream::interrupt::install()
+    {
+        return run_error(
+            &format!("cannot monitor stream cancellation: {error}"),
+            json,
+        );
+    }
     let profile = options.profile;
     let baseline = match baseline_path
         .as_deref()
-        .map(|path| Baseline::load(path, profile))
+        .map(|path| Baseline::load(path, profile, options.inputs))
         .transpose()
     {
         Ok(baseline) => baseline,
@@ -331,76 +414,44 @@ fn main() -> ExitCode {
     if reports.is_empty() {
         return run_error("no cases matched the selection", json);
     }
-    let coverage = Coverage::combine(&reports);
-    let row_comparison = RowComparison::combine(&reports);
-    let summary = Summary::from_reports(reports.iter().map(|s| &s.report));
     let comparison = match baseline.as_ref().map(|b| b.compare(&reports)).transpose() {
         Ok(diff) => diff,
         Err(error) => return run_error(&error, json),
     };
+    let mut run = match RunReport::from_suites(reports) {
+        Ok(run) => run,
+        Err(e) => return run_error(&e.to_string(), json),
+    };
     if options.format != Format::Text {
-        let mut output = json!({"report_version": REPORT_VERSION, "profile": profile, "summary": summary,
-            "coverage": coverage, "row_comparison": row_comparison, "suites": reports});
-        if let Some(diff) = &comparison {
-            output["comparison"] = json!(diff);
-        }
+        run.comparison = comparison.as_ref().map(|diff| json!(diff));
         if json {
-            println!("{output}");
+            println!("{}", json!(run));
         } else {
-            // Never let SQL, results or engine messages terminate the script tag.
-            let payload = output.to_string().replace('<', "\\u003c");
-            println!(
-                "{}",
-                include_str!("report.html").replace("__REPORT__", &payload)
-            );
+            println!("{}", run.to_html());
         }
     } else {
-        println!("Profile: {profile}");
         let changed = comparison.as_ref().map(|diff| diff.changed_cases());
-        for suite in &reports {
+        for suite in run.suites() {
             for failure in suite.report.failures() {
                 let key = (suite.name.as_str(), failure.id.as_str(), failure.ansi);
-                if failure.kind == FailureKind::RunnerError
-                    || changed.as_ref().is_none_or(|keys| keys.contains(&key))
+                if matches!(
+                    failure.kind,
+                    FailureKind::RunnerError | FailureKind::EngineError | FailureKind::Timeout
+                ) || changed.as_ref().is_none_or(|keys| keys.contains(&key))
                 {
                     eprintln!("{}: {failure}", suite.name);
                 }
             }
-            println!(
-                "{}: {}/{} passed against Spark {}",
-                suite.name,
-                suite.report.passed(),
-                suite.report.total(),
-                suite.spark_version
-            );
         }
-        if let Some(percent) = summary.compatibility_percent {
-            println!(
-                "Compatibility: {}/{} ({percent:.2}%)",
-                summary.passed, summary.total
-            );
-        }
-        coverage.print();
-        row_comparison.print();
-        if summary.passed != summary.total {
-            println!(
-                "Value mismatch: {}  Type mismatch: {}  Error mismatch: {}  Unsupported: {}  Runner error: {}",
-                summary.value_mismatch,
-                summary.type_mismatch,
-                summary.error_mismatch,
-                summary.unsupported,
-                summary.runner_error
-            );
-        }
+        run.print_summary();
         if let Some(diff) = &comparison {
             diff.print();
         }
     }
+    let summary = run.summary();
     if comparison
         .as_ref()
-        .map_or(summary.total == summary.passed, |diff| {
-            diff.passes(&summary)
-        })
+        .map_or(summary.total == summary.passed, |diff| diff.passes(summary))
     {
         ExitCode::SUCCESS
     } else {
@@ -441,6 +492,12 @@ fn run_suite(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+    use spark_sql_conformance::suite_sha256;
+
+    fn request<T>(suite: &Suite<T>, name: &str) -> Value {
+        InputMode::Sql.request(suite, name).unwrap()
+    }
 
     #[test]
     fn reference_embeds_the_same_adapter_and_pins_the_requested_version() {

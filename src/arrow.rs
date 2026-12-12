@@ -1,16 +1,21 @@
 //! Convert small, collected Arrow query results using the suite's result format.
 
+pub(crate) mod inputs;
+mod ipc;
 mod temporal;
 #[cfg(feature = "arrow-variant")]
 mod variant;
 
+pub use ipc::ArrowResult;
+
 use arrow_array::cast::AsArray;
-use arrow_array::temporal_conversions::{date32_to_datetime, timestamp_us_to_datetime};
 use arrow_array::types::{
     Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType,
-    DurationMicrosecondType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type,
-    IntervalMonthDayNanoType, IntervalYearMonthType, Time64MicrosecondType, Time64NanosecondType,
-    TimestampMicrosecondType,
+    DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType, DurationSecondType,
+    Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntervalMonthDayNanoType,
+    IntervalYearMonthType, Time32MillisecondType, Time32SecondType, Time64MicrosecondType,
+    Time64NanosecondType, TimestampMicrosecondType, TimestampMillisecondType,
+    TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow_array::{Array, ArrayRef, RecordBatch, downcast_dictionary_array};
 use arrow_schema::{ArrowError, DataType, Field, IntervalUnit, Schema, TimeUnit};
@@ -18,12 +23,15 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use crate::documented::time_precision;
-use crate::{Column, Outcome, QueryResult, TypedRows};
+use crate::{Column, Outcome, QueryResult, SqlResult, TypedRows};
 
 /// Build a reference-compatible result from a physical schema and ordered batches.
 /// Supplying the schema preserves the columns even if the engine emits no batches.
 ///
-/// Both formats accept nulls, booleans, signed integers, floats, UTF-8 strings,
+/// [SqlResult] preserves the engine's physical types, including unsigned
+/// integers and time precision, for comparison across all collections.
+/// The direct [QueryResult] and [TypedRows] converters require Spark types.
+/// Both accept nulls, booleans, signed integers, floats, UTF-8 strings,
 /// binary data, Spark decimals with nonnegative scale, dates and microsecond
 /// timestamps. [QueryResult] also accepts integer and timestamp arrays.
 /// Dictionary columns use the value type. [TypedRows] also
@@ -77,11 +85,17 @@ impl FromArrow for QueryResult {
                 })
             })
             .collect::<Result<_, ArrowError>>()?;
-        let rows = rows(schema, batches, None, |value| match value {
-            Value::Null => None,
-            Value::String(text) => Some(text),
-            other => Some(other.to_string()),
-        })?;
+        let rows = rows(
+            schema,
+            batches,
+            None,
+            TypeMode::SparkOnly,
+            |value| match value {
+                Value::Null => None,
+                Value::String(text) => Some(text),
+                other => Some(other.to_string()),
+            },
+        )?;
         Ok(Self {
             schema: columns,
             rows,
@@ -92,6 +106,12 @@ impl FromArrow for QueryResult {
 impl FromArrow for TypedRows {
     fn from_arrow(schema: &Schema, batches: &[RecordBatch]) -> Result<Self, ArrowError> {
         Self::convert(schema, batches, None)
+    }
+}
+
+impl FromArrow for SqlResult {
+    fn from_arrow(schema: &Schema, batches: &[RecordBatch]) -> Result<Self, ArrowError> {
+        Self::convert(schema, batches, None, TypeMode::Preserve)
     }
 }
 
@@ -145,6 +165,27 @@ impl TypedRows {
         batches: &[RecordBatch],
         declared: Option<&[Value]>,
     ) -> Result<Self, ArrowError> {
+        SqlResult::convert(schema, batches, declared, TypeMode::SparkOnly)?
+            .try_into()
+            .map_err(|e: std::io::Error| ArrowError::CastError(e.to_string()))
+    }
+}
+
+// The original direct conversions require Spark types. For a comparison
+// against another engine, preserve its physical types when they differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeMode {
+    SparkOnly,
+    Preserve,
+}
+
+impl SqlResult {
+    fn convert(
+        schema: &Schema,
+        batches: &[RecordBatch],
+        declared: Option<&[Value]>,
+        mode: TypeMode,
+    ) -> Result<Self, ArrowError> {
         if let Some(types) = declared
             && types.len() != schema.fields().len()
         {
@@ -156,8 +197,10 @@ impl TypedRows {
         }
         let mut types = Vec::with_capacity(schema.fields().len());
         for (index, field) in schema.fields().iter().enumerate() {
-            let hint = declared.map(|ts| &ts[index]);
-            let ty = spark_json_type(field.data_type(), hint)?;
+            let hint = declared
+                .map(|ts| &ts[index])
+                .filter(|ty| mode == TypeMode::SparkOnly || !ty.is_null());
+            let ty = spark_json_type(field.data_type(), hint, mode)?;
             if let Some(logical) = hint
                 && logical != &ty
             {
@@ -168,8 +211,9 @@ impl TypedRows {
             }
             types.push(ty);
         }
-        let rows = rows(schema, batches, Some(&types), std::convert::identity)?;
-        Ok(Self { types, rows })
+        let rows = rows(schema, batches, Some(&types), mode, std::convert::identity)?;
+        let names = schema.fields().iter().map(|f| f.name().clone()).collect();
+        Ok(Self { names, types, rows })
     }
 }
 
@@ -209,19 +253,47 @@ fn spark_type_name(ty: &DataType) -> Result<String, ArrowError> {
     .into())
 }
 
-fn spark_json_type(ty: &DataType, hint: Option<&Value>) -> Result<Value, ArrowError> {
+fn spark_json_type(
+    ty: &DataType,
+    hint: Option<&Value>,
+    mode: TypeMode,
+) -> Result<Value, ArrowError> {
     use DataType::*;
     match ty {
-        Dictionary(_, value) => spark_json_type(value, hint),
+        Dictionary(_, value) => spark_json_type(value, hint, mode),
+        Utf8 | LargeUtf8 | Utf8View => match hint.and_then(Value::as_str) {
+            Some(name) if crate::sql_result::collated_string(name) => Ok(name.into()),
+            _ => Ok("string".into()),
+        },
+        UInt8 | UInt16 | UInt32 | UInt64 if mode == TypeMode::Preserve => {
+            Ok(ty.to_string().to_ascii_lowercase().into())
+        }
+        Timestamp(_, zone) if mode == TypeMode::Preserve => Ok(if zone.is_some() {
+            "timestamp"
+        } else {
+            "timestamp_ntz"
+        }
+        .into()),
         List(item)
         | LargeList(item)
         | ListView(item)
         | LargeListView(item)
         | FixedSizeList(item, _) => Ok(json!({
             "type": "array",
-            "elementType": spark_json_type(item.data_type(), hint.map(|t| &t["elementType"]))?,
+            "elementType": spark_json_type(item.data_type(), hint.map(|t| &t["elementType"]), mode)?,
             "containsNull": item.is_nullable(),
         })),
+        Union(fields, layout) if mode == TypeMode::Preserve => {
+            let fields = fields
+                .iter()
+                .map(|(id, field)| {
+                    let mut info = struct_field(field, None, mode)?;
+                    info["id"] = id.into();
+                    Ok(info)
+                })
+                .collect::<Result<Vec<_>, ArrowError>>()?;
+            Ok(json!({"type": "union", "layout": format!("{layout:?}"), "fields": fields}))
+        }
         Struct(fields) => {
             // PySpark also sends VARIANT as a struct of two binary buffers.
             if fields.iter().any(|f| f.name() == "value")
@@ -240,7 +312,7 @@ fn spark_json_type(ty: &DataType, hint: Option<&Value>) -> Result<Value, ArrowEr
             let fields = fields
                 .iter()
                 .enumerate()
-                .map(|(i, f)| struct_field(f, hint.map(|t| &t["fields"][i]["type"])))
+                .map(|(i, f)| struct_field(f, hint.map(|t| &t["fields"][i]["type"]), mode))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(json!({"type": "struct", "fields": fields}))
         }
@@ -262,16 +334,47 @@ fn spark_json_type(ty: &DataType, hint: Option<&Value>) -> Result<Value, ArrowEr
             }
             Ok(json!({
                 "type": "map",
-                "keyType": spark_json_type(key.data_type(), hint.map(|t| &t["keyType"]))?,
-                "valueType": spark_json_type(value.data_type(), hint.map(|t| &t["valueType"]))?,
+                "keyType": spark_json_type(key.data_type(), hint.map(|t| &t["keyType"]), mode)?,
+                "valueType": spark_json_type(value.data_type(), hint.map(|t| &t["valueType"]), mode)?,
                 "valueContainsNull": value.is_nullable(),
             }))
         }
-        Interval(IntervalUnit::MonthDayNano) => Ok("interval".into()),
+        Interval(IntervalUnit::MonthDayNano) => match hint.and_then(Value::as_str) {
+            Some(ty @ ("interval year" | "interval month" | "interval year to month")) => {
+                Ok(ty.into())
+            }
+            _ => Ok("interval".into()),
+        },
+        Time32(unit @ (TimeUnit::Second | TimeUnit::Millisecond)) if mode == TypeMode::Preserve => {
+            let capacity = if *unit == TimeUnit::Second { 0 } else { 3 };
+            if let Some(logical) = hint {
+                if time_precision(logical).is_none_or(|p| p > capacity) {
+                    return Err(ArrowError::SchemaError(format!(
+                        "{logical} is incompatible with {ty}"
+                    )));
+                }
+                return Ok(logical.clone());
+            }
+            Ok(format!("time({capacity})").into())
+        }
         Interval(IntervalUnit::YearMonth)
-        | Duration(TimeUnit::Microsecond)
+        | Duration(_)
         | Time64(TimeUnit::Nanosecond | TimeUnit::Microsecond) => {
             let Some(logical) = hint else {
+                // Keep the storage precision. Only the engine can supply
+                // narrower TIME precision or the SQL interval qualifier.
+                if mode == TypeMode::Preserve {
+                    return Ok(match ty {
+                        Interval(_) => "interval_year_month",
+                        Duration(TimeUnit::Second) => "duration(s)",
+                        Duration(TimeUnit::Millisecond) => "duration(ms)",
+                        Duration(TimeUnit::Microsecond) => "duration(us)",
+                        Duration(TimeUnit::Nanosecond) => "duration(ns)",
+                        Time64(TimeUnit::Microsecond) => "time(6)",
+                        _ => "time(9)",
+                    }
+                    .into());
+                }
                 return Err(ArrowError::NotYetImplemented(format!(
                     "{ty} requires the engine's logical type via from_arrow_with_types"
                 )));
@@ -281,7 +384,10 @@ fn spark_json_type(ty: &DataType, hint: Option<&Value>) -> Result<Value, ArrowEr
                     logical.as_str(),
                     Some("interval year" | "interval year to month" | "interval month")
                 ),
-                Duration(_) => temporal::interval_tick(logical).is_some(),
+                Duration(_) => logical
+                    .as_str()
+                    .and_then(crate::sql_result::interval_tick)
+                    .is_some(),
                 _ => time_precision(logical).is_some(),
             };
             if !valid {
@@ -295,7 +401,7 @@ fn spark_json_type(ty: &DataType, hint: Option<&Value>) -> Result<Value, ArrowEr
     }
 }
 
-fn struct_field(field: &Field, hint: Option<&Value>) -> Result<Value, ArrowError> {
+fn struct_field(field: &Field, hint: Option<&Value>, mode: TypeMode) -> Result<Value, ArrowError> {
     let metadata: serde_json::Map<String, Value> = field
         .metadata()
         .get("SPARK::metadata::json")
@@ -308,7 +414,7 @@ fn struct_field(field: &Field, hint: Option<&Value>) -> Result<Value, ArrowError
     Ok(json!({
         "name": field.name(),
         "nullable": field.is_nullable(),
-        "type": spark_json_type(field.data_type(), hint)?,
+        "type": spark_json_type(field.data_type(), hint, mode)?,
         "metadata": metadata,
     }))
 }
@@ -321,6 +427,7 @@ fn rows<T>(
     schema: &Schema,
     batches: &[RecordBatch],
     types: Option<&[Value]>,
+    mode: TypeMode,
     convert: impl Fn(Value) -> T,
 ) -> Result<Vec<Vec<T>>, ArrowError> {
     let mut rows = Vec::new();
@@ -332,7 +439,7 @@ fn rows<T>(
         }
         for row in 0..batch.num_rows() {
             let cells = batch.columns().iter().enumerate().map(|(i, column)| {
-                cell(column.as_ref(), row, types.map(|ts| &ts[i])).map(&convert)
+                cell(column.as_ref(), row, types.map(|ts| &ts[i]), mode).map(&convert)
             });
             rows.push(cells.collect::<Result<_, _>>()?);
         }
@@ -351,17 +458,26 @@ fn decimal<D: DecimalType>(array: &dyn Array, row: usize) -> Result<Value, Arrow
     Ok(text.into())
 }
 
-fn elements(values: ArrayRef, logical: Option<&Value>) -> Result<Value, ArrowError> {
+fn elements(
+    values: ArrayRef,
+    logical: Option<&Value>,
+    mode: TypeMode,
+) -> Result<Value, ArrowError> {
     let item = logical.map(|ty| &ty["elementType"]);
     (0..values.len())
-        .map(|i| cell(values.as_ref(), i, item))
+        .map(|i| cell(values.as_ref(), i, item, mode))
         .collect::<Result<Vec<_>, _>>()
         .map(Value::Array)
 }
 
 // Text suites have no Spark JSON type tree. Typed suites pass the validated
 // subtree along with each child, including dictionary values.
-fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value, ArrowError> {
+fn cell(
+    array: &dyn Array,
+    row: usize,
+    logical: Option<&Value>,
+    mode: TypeMode,
+) -> Result<Value, ArrowError> {
     use DataType::*;
     if array.is_null(row) {
         return Ok(Value::Null);
@@ -374,16 +490,18 @@ fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value,
         Int16 => array.as_primitive::<Int16Type>().value(row).into(),
         Int32 => array.as_primitive::<Int32Type>().value(row).into(),
         Int64 => array.as_primitive::<Int64Type>().value(row).into(),
+        UInt8 => array.as_primitive::<UInt8Type>().value(row).into(),
+        UInt16 => array.as_primitive::<UInt16Type>().value(row).into(),
+        UInt32 => array.as_primitive::<UInt32Type>().value(row).into(),
+        UInt64 => array.as_primitive::<UInt64Type>().value(row).into(),
         Float32 => float(
             f64::from(array.as_primitive::<Float32Type>().value(row)),
             logical.is_some(),
-        )
-        .into(),
+        ),
         Float64 => float(
             array.as_primitive::<Float64Type>().value(row),
             logical.is_some(),
-        )
-        .into(),
+        ),
         Utf8 => array.as_string::<i32>().value(row).into(),
         LargeUtf8 => array.as_string::<i64>().value(row).into(),
         Utf8View => array.as_string_view().value(row).into(),
@@ -391,7 +509,7 @@ fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value,
             downcast_dictionary_array!(
                 array => {
                     return match array.key(row) {
-                        Some(key) => cell(array.values().as_ref(), key, logical),
+                        Some(key) => cell(array.values().as_ref(), key, logical, mode),
                         None => Ok(Value::Null),
                     };
                 }
@@ -405,40 +523,59 @@ fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value,
         Binary => STANDARD.encode(array.as_binary::<i32>().value(row)).into(),
         LargeBinary => STANDARD.encode(array.as_binary::<i64>().value(row)).into(),
         BinaryView => STANDARD.encode(array.as_binary_view().value(row)).into(),
-        List(_) => return elements(array.as_list::<i32>().value(row), logical),
-        LargeList(_) => return elements(array.as_list::<i64>().value(row), logical),
-        ListView(_) => return elements(array.as_list_view::<i32>().value(row), logical),
-        LargeListView(_) => return elements(array.as_list_view::<i64>().value(row), logical),
-        FixedSizeList(_, _) => return elements(array.as_fixed_size_list().value(row), logical),
+        List(_) => return elements(array.as_list::<i32>().value(row), logical, mode),
+        LargeList(_) => return elements(array.as_list::<i64>().value(row), logical, mode),
+        ListView(_) => return elements(array.as_list_view::<i32>().value(row), logical, mode),
+        LargeListView(_) => {
+            return elements(array.as_list_view::<i64>().value(row), logical, mode);
+        }
+        FixedSizeList(_, _) => {
+            return elements(array.as_fixed_size_list().value(row), logical, mode);
+        }
         #[cfg(feature = "arrow-variant")]
         Struct(_) if ty == "variant" => return variant::value(array.as_struct(), row),
+        Union(_, _) if mode == TypeMode::Preserve => {
+            let union = array.as_union();
+            let id = union.type_id(row);
+            let field = ty["fields"]
+                .as_array()
+                .and_then(|fields| fields.iter().find(|f| f["id"] == id))
+                .ok_or_else(|| ArrowError::SchemaError(format!("missing union field {id}")))?;
+            let value = cell(
+                union.child(id).as_ref(),
+                union.value_offset(row),
+                Some(&field["type"]),
+                mode,
+            )?;
+            json!([id, value])
+        }
         Struct(_) => Value::Array(
             array
                 .as_struct()
                 .columns()
                 .iter()
                 .enumerate()
-                .map(|(i, column)| cell(column.as_ref(), row, Some(&ty["fields"][i]["type"])))
+                .map(|(i, column)| cell(column.as_ref(), row, Some(&ty["fields"][i]["type"]), mode))
                 .collect::<Result<_, _>>()?,
         ),
         Map(_, _) => {
             let entries = array.as_map().value(row);
             let mut pairs = Vec::with_capacity(entries.len());
             for i in 0..entries.len() {
-                let key = cell(entries.column(0).as_ref(), i, Some(&ty["keyType"]))?;
-                let value = cell(entries.column(1).as_ref(), i, Some(&ty["valueType"]))?;
+                let key = cell(entries.column(0).as_ref(), i, Some(&ty["keyType"]), mode)?;
+                let value = cell(entries.column(1).as_ref(), i, Some(&ty["valueType"]), mode)?;
                 pairs.push(Value::Array(vec![key, value]));
             }
             Value::Array(pairs)
         }
-        Duration(TimeUnit::Microsecond) => {
-            let micros = array.as_primitive::<DurationMicrosecondType>().value(row);
-            if temporal::interval_tick(ty).is_none_or(|tick| micros % tick != 0) {
-                return Err(ArrowError::CastError(format!(
-                    "{micros} microseconds cannot represent {ty}"
-                )));
-            }
-            micros.into()
+        Duration(unit) => {
+            let raw = match unit {
+                TimeUnit::Second => array.as_primitive::<DurationSecondType>().value(row),
+                TimeUnit::Millisecond => array.as_primitive::<DurationMillisecondType>().value(row),
+                TimeUnit::Microsecond => array.as_primitive::<DurationMicrosecondType>().value(row),
+                TimeUnit::Nanosecond => array.as_primitive::<DurationNanosecondType>().value(row),
+            };
+            return temporal::duration(raw, unit, ty);
         }
         Interval(IntervalUnit::YearMonth) => {
             return temporal::year_month(
@@ -447,34 +584,67 @@ fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value,
             );
         }
         Interval(IntervalUnit::MonthDayNano) => {
-            return temporal::calendar(array.as_primitive::<IntervalMonthDayNanoType>().value(row));
+            let value = array.as_primitive::<IntervalMonthDayNanoType>().value(row);
+            if ty != "interval" {
+                if value.days != 0 || value.nanoseconds != 0 {
+                    return Err(ArrowError::CastError(format!(
+                        "day or time component cannot represent {ty}"
+                    )));
+                }
+                return temporal::year_month(value.months, ty);
+            }
+            if mode == TypeMode::Preserve && value.nanoseconds % 1000 != 0 {
+                return Ok(format!(
+                    "{} months {} days {} nanoseconds",
+                    value.months, value.days, value.nanoseconds
+                )
+                .into());
+            }
+            return temporal::calendar(value);
+        }
+        Time32(TimeUnit::Second) => {
+            let seconds = array.as_primitive::<Time32SecondType>().value(row);
+            return temporal::time(
+                i64::from(seconds) * 1_000_000_000,
+                ty,
+                mode == TypeMode::Preserve,
+            );
+        }
+        Time32(TimeUnit::Millisecond) => {
+            let millis = array.as_primitive::<Time32MillisecondType>().value(row);
+            return temporal::time(
+                i64::from(millis) * 1_000_000,
+                ty,
+                mode == TypeMode::Preserve,
+            );
         }
         Time64(TimeUnit::Microsecond) => {
             let us = array.as_primitive::<Time64MicrosecondType>().value(row);
             let ns = us.checked_mul(1000).ok_or_else(|| {
                 ArrowError::CastError(format!("{us} microseconds cannot represent {ty}"))
             })?;
-            return temporal::time(ns, ty);
+            return temporal::time(ns, ty, mode == TypeMode::Preserve);
         }
         Time64(TimeUnit::Nanosecond) => {
-            return temporal::time(array.as_primitive::<Time64NanosecondType>().value(row), ty);
+            return temporal::time(
+                array.as_primitive::<Time64NanosecondType>().value(row),
+                ty,
+                mode == TypeMode::Preserve,
+            );
         }
-        Date32 => date32_to_datetime(array.as_primitive::<Date32Type>().value(row))
-            .ok_or_else(|| ArrowError::CastError("date outside supported range".into()))?
-            .date()
-            .to_string()
-            .into(),
-        Timestamp(TimeUnit::Microsecond, _) => {
-            let micros = array.as_primitive::<TimestampMicrosecondType>().value(row);
-            let time = timestamp_us_to_datetime(micros)
-                .ok_or_else(|| ArrowError::CastError("timestamp outside supported range".into()))?;
-            let pattern = match (logical, micros % 1_000_000) {
-                (Some(_), 0) => "%Y-%m-%dT%H:%M:%S",
-                (Some(_), _) => "%Y-%m-%dT%H:%M:%S%.6f",
-                (None, 0) => "%Y-%m-%d %H:%M:%S",
-                (None, _) => "%Y-%m-%d %H:%M:%S%.6f",
+        Date32 => temporal::date(i64::from(array.as_primitive::<Date32Type>().value(row))).into(),
+        Timestamp(unit, _) => {
+            let raw = match unit {
+                TimeUnit::Second => array.as_primitive::<TimestampSecondType>().value(row),
+                TimeUnit::Millisecond => {
+                    array.as_primitive::<TimestampMillisecondType>().value(row)
+                }
+                TimeUnit::Microsecond => {
+                    array.as_primitive::<TimestampMicrosecondType>().value(row)
+                }
+                TimeUnit::Nanosecond => array.as_primitive::<TimestampNanosecondType>().value(row),
             };
-            time.format(pattern).to_string().into()
+            temporal::timestamp(raw, unit, logical.is_some()).into()
         }
         ty => return Err(unsupported(ty)),
     })
@@ -499,32 +669,22 @@ fn scientific(text: &str, decimal: bool) -> String {
     format!("{sign}{leading}{point}{rest}{exponent}")
 }
 
-fn float(value: f64, typed: bool) -> String {
+fn float(value: f64, typed: bool) -> Value {
     if !value.is_finite() {
-        return value.to_string().to_ascii_lowercase();
+        return value.to_string().to_ascii_lowercase().into();
     }
-    if !typed {
-        // The JSON formatter rounds shortest decimal ties to even like Python.
-        let text = Value::from(value).to_string();
-        if text.trim_start_matches('-').starts_with("0.0000") {
-            return scientific(&text, false);
-        }
-        if let Some((mantissa, exponent)) = text.split_once('e')
-            && let Ok(power) = exponent.parse::<i32>()
-        {
-            return format!("{mantissa}e{power:+03}");
-        }
-        return text;
+    if typed {
+        return value.into();
     }
-    // The typed capture uses Python float.hex(), including signed zero and subnormals.
-    let sign = if value.is_sign_negative() { "-" } else { "" };
-    if value == 0.0 {
-        return format!("{sign}0x0.0p+0");
+    // The JSON formatter rounds shortest decimal ties to even like Python.
+    let text = Value::from(value).to_string();
+    if text.trim_start_matches('-').starts_with("0.0000") {
+        return scientific(&text, false).into();
     }
-    let bits = value.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let leading = u8::from(exponent != 0);
-    let fraction = bits & ((1 << 52) - 1);
-    let power = exponent.max(1) - 1023;
-    format!("{sign}0x{leading}.{fraction:013x}p{power:+}")
+    if let Some((mantissa, exponent)) = text.split_once('e')
+        && let Ok(power) = exponent.parse::<i32>()
+    {
+        return format!("{mantissa}e{power:+03}").into();
+    }
+    text.into()
 }

@@ -1,7 +1,7 @@
 //! Run queries in a caller-owned session or check observations from an external process.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,7 +33,7 @@ impl<T> Case<T> {
 }
 
 /// An observation for one case. Only a matching result or Spark error can pass.
-/// Use the last two variants to record a problem and continue running the suite.
+/// Input and execution failures never satisfy an expected SQL error.
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Outcome<T> {
@@ -47,6 +47,21 @@ pub enum Outcome<T> {
     },
     Unsupported {
         #[serde(rename = "unsupported")]
+        reason: String,
+    },
+    /// The engine rejected an input view or Arrow table.
+    InputError {
+        #[serde(rename = "input_error")]
+        reason: String,
+    },
+    /// The engine crashed or failed outside normal SQL error handling.
+    EngineError {
+        #[serde(rename = "engine_error")]
+        reason: String,
+    },
+    /// The query exceeded its execution budget.
+    Timeout {
+        #[serde(rename = "timeout")]
         reason: String,
     },
     RunnerError {
@@ -68,15 +83,8 @@ pub struct Observation<T> {
     pub outcome: Outcome<T>,
 }
 
-fn micros(t: SystemTime) -> Option<u64> {
-    t.duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_micros()
-        .try_into()
-        .ok()
-}
-
 fn query_window(start: SystemTime) -> Option<[u64; 2]> {
+    use crate::window::micros;
     Some([micros(start)?, micros(SystemTime::now())?])
 }
 
@@ -181,11 +189,10 @@ impl<'a, E: Expectation> ProfiledSuite<'a, E> {
         start: SystemTime,
         end: SystemTime,
     ) -> Result<Report, String> {
-        let bounds = micros(start).zip(micros(end));
         let mut results = BTreeMap::new();
         for obs in observations {
-            if let Some([lo, hi]) = obs.window_us
-                && !bounds.is_some_and(|(s, e)| s <= lo && lo <= hi && hi <= e)
+            if let Some(window) = obs.window_us
+                && !crate::window::contains(start, end, window)
             {
                 return Err(format!(
                     "{} ANSI={}: invalid query window",
@@ -231,7 +238,7 @@ mod tests {
         let compare = |entries: Value| -> Result<usize, Box<dyn Error>> {
             let observations: Vec<Observation<QueryResult>> = serde_json::from_value(entries)?;
             Ok(suite
-                .check_batch(&observations, UNIX_EPOCH, SystemTime::now())?
+                .check_batch(&observations, SystemTime::UNIX_EPOCH, SystemTime::now())?
                 .passed())
         };
         let mut entries = json!([answer(true), answer(false)]);

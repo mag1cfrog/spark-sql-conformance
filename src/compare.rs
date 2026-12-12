@@ -196,20 +196,31 @@ fn compare_success<T>(
             format!("expected success, got error {error}"),
         )),
         Outcome::Unsupported { reason } => Some((FailureKind::Unsupported, reason.clone())),
+        Outcome::InputError { reason } => Some((FailureKind::InputError, reason.clone())),
+        Outcome::EngineError { reason } => Some((FailureKind::EngineError, reason.clone())),
+        Outcome::Timeout { reason } => Some((FailureKind::Timeout, reason.clone())),
         Outcome::RunnerError { reason } => Some((FailureKind::RunnerError, reason.clone())),
     }
+}
+
+// Apache golden files record the SQL condition without plan types. In
+// documented examples an empty list can mean the query failed before planning.
+enum ErrorTypes {
+    IfRecorded,
+    Exact,
 }
 
 fn compare<T>(
     expected: &Outcome<T>,
     actual: &Outcome<T>,
+    error_types: ErrorTypes,
     success: impl FnOnce(&T, &T) -> Option<Difference>,
 ) -> Option<Difference> {
     use Outcome::*;
     let (error, types) = match expected {
         Success { result } => return compare_success(result, actual, success),
         Failure { error, types } => (error, types),
-        Unsupported { .. } | RunnerError { .. } => {
+        _ => {
             return Some((FailureKind::RunnerError, "invalid reference outcome".into()));
         }
     };
@@ -218,9 +229,17 @@ fn compare<T>(
         Failure {
             error: other,
             types: ts,
-        } if error == other => return columns(types, ts),
+        } if error == other => {
+            return match error_types {
+                ErrorTypes::IfRecorded if types.is_empty() => None,
+                _ => columns(types, ts),
+            };
+        }
         Failure { error: other, .. } => format!("expected error {error}, got error {other}"),
         Unsupported { reason } => return Some((FailureKind::Unsupported, reason.clone())),
+        InputError { reason } => return Some((FailureKind::InputError, reason.clone())),
+        EngineError { reason } => return Some((FailureKind::EngineError, reason.clone())),
+        Timeout { reason } => return Some((FailureKind::Timeout, reason.clone())),
         RunnerError { reason } => return Some((FailureKind::RunnerError, reason.clone())),
     };
     Some((FailureKind::ErrorMismatch, reason))
@@ -256,7 +275,9 @@ impl Expectation for Outcome<QueryResult> {
     }
 
     fn difference(case: &Case<Self>, actual: &Self, _: Option<[u64; 2]>) -> Option<Difference> {
-        compare(&case.expected, actual, |a, b| named(a, b, case.unordered))
+        compare(&case.expected, actual, ErrorTypes::IfRecorded, |a, b| {
+            named(a, b, case.unordered)
+        })
     }
 
     fn data_difference(
@@ -264,7 +285,7 @@ impl Expectation for Outcome<QueryResult> {
         actual: &Outcome<QueryResult>,
         _: Option<[u64; 2]>,
     ) -> Option<Difference> {
-        compare(&case.expected, actual, |a, b| {
+        compare(&case.expected, actual, ErrorTypes::IfRecorded, |a, b| {
             by_position(a, b, case.unordered)
         })
     }
@@ -282,7 +303,7 @@ impl Expectation for Outcome<TypedRows> {
         actual: &Self,
         window_us: Option<[u64; 2]>,
     ) -> Option<Difference> {
-        compare(&case.expected, actual, |a, b| {
+        compare(&case.expected, actual, ErrorTypes::Exact, |a, b| {
             case.compare_rows(a, b, window_us)
         })
     }

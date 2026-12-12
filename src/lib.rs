@@ -3,16 +3,29 @@
 #[cfg(feature = "arrow")]
 mod arrow;
 mod compare;
+mod coverage;
 mod documented;
+mod inputs;
+mod isolation;
+mod json_slices;
 mod report;
+mod run_report;
 mod runner;
+mod spark_suite;
+mod sql_result;
+mod window;
 
 #[cfg(feature = "arrow")]
-pub use arrow::FromArrow;
+pub use arrow::{ArrowResult, FromArrow, inputs::ArrowTable};
 pub use compare::{Expectation, Profile};
+pub use coverage::RowComparison;
 pub use documented::{TypedRows, documented_examples};
+pub use inputs::InputMode;
 pub use report::{Failure, FailureKind, Report, Summary};
+pub use run_report::{REPORT_VERSION, RunReport, SetupFailure, SuiteReport, suite_sha256};
 pub use runner::{Observation, Outcome, ProfiledSuite, Query};
+pub use spark_suite::{ExecutionError, SparkCase, SparkSuite, SqlDiagnostic};
+pub use sql_result::SqlResult;
 
 use std::collections::BTreeMap;
 
@@ -74,12 +87,40 @@ pub struct Case<T = QueryResult> {
 
 /// Compare columns in order and preserve duplicate rows.
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(try_from = "TextResult")]
 pub struct QueryResult {
     /// Executed names and SQL types, excluding nullability and metadata.
     pub schema: Vec<Column>,
     /// Non-null cells use Spark's captured text, including decimal scale.
     /// SQL NULL is None, distinct from the string "NULL".
     pub rows: Vec<Vec<Option<String>>>,
+}
+
+// The 0.1 text format allowed extra fields such as elapsed_ms. Keep
+// accepting those, but reject a second result encoding even if it is null.
+#[derive(Deserialize)]
+struct TextResult {
+    schema: Vec<Column>,
+    rows: Vec<Vec<Option<String>>>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+impl TryFrom<TextResult> for QueryResult {
+    type Error = &'static str;
+
+    fn try_from(result: TextResult) -> Result<Self, Self::Error> {
+        if ["names", "types", "ipc_base64"]
+            .iter()
+            .any(|k| result.extra.contains_key(*k))
+        {
+            return Err("cannot mix schema with names, types or ipc_base64");
+        }
+        Ok(Self {
+            schema: result.schema,
+            rows: result.rows,
+        })
+    }
 }
 
 /// One output column.
@@ -156,7 +197,11 @@ mod tests {
             assert_eq!(case.id, id);
             assert!(case.ansi);
             match &case.expected {
-                Outcome::Unsupported { .. } | Outcome::RunnerError { .. } => {
+                Outcome::Unsupported { .. }
+                | Outcome::InputError { .. }
+                | Outcome::EngineError { .. }
+                | Outcome::Timeout { .. }
+                | Outcome::RunnerError { .. } => {
                     panic!("invalid reference outcome")
                 }
                 Outcome::Success { result } => {

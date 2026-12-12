@@ -41,7 +41,7 @@ pre { background: #f1f5f6; padding: 10px; border-radius: 6px; max-height: 360px;
 <header><h1>Spark SQL conformance</h1><b id="profile"></b></header>
 <section class="scores" id="scores"></section>
 <div id="rules"></div>
-<section>
+<section id="results">
 <header class="pad"><h2>Query results</h2><small id="count" aria-live="polite"></small></header>
 <form id="filters">
 <input type="search" id="search" placeholder="Search SQL, case ID or failure" aria-label="Search query results">
@@ -60,7 +60,7 @@ pre { background: #f1f5f6; padding: 10px; border-radius: 6px; max-height: 360px;
 <script>
 "use strict";
 const el = id => document.getElementById(id);
-const {profile, summary, row_comparison: rows, suites, comparison} = JSON.parse(el("report").textContent);
+const {profile, input_mode, summary, row_comparison: rows, suites, comparison} = JSON.parse(el("report").textContent);
 const fmt = n => n.toLocaleString("en-US");
 function add(parent, tag, text, cls = "") {
     const node = document.createElement(tag);
@@ -74,7 +74,9 @@ function score(label, passed, total) {
     add(box, "strong", total ? (100 * passed / total).toFixed(2) + "%" : "N/A");
     add(box, "small", fmt(passed) + " / " + fmt(total) + " passed");
 }
-el("profile").textContent = "Spark " + suites[0].spark_version + " / " + profile + " profile";
+const arrow = input_mode === "arrow";
+el("profile").textContent = "Spark " + suites[0].spark_version + " / " + profile + " profile / " + (arrow ? "Arrow" : "SQL") + " inputs";
+if (arrow) add(el("rules"), "p", "Spark prepared the input tables. The engine ran the original queries.");
 if (profile === "full") score("Full", summary.passed, summary.total);
 if (profile === "schema") score("Schema", rows.schema_passed, rows.total);
 score("Data", rows.data_passed, rows.total);
@@ -85,7 +87,7 @@ add(names, "small", "Pass data, fail schema");
 if (profile !== "full") {
     const failed = add(el("scores"), "div", "Failed in " + profile);
     add(failed, "strong", fmt(summary.total - summary.passed));
-    add(failed, "small", fmt(summary.error_mismatch + summary.unsupported) + " rejected or unsupported");
+    add(failed, "small", fmt(summary.error_mismatch + summary.unsupported + (summary.input_error || 0)) + " rejected or unsupported");
 }
 add(el("rules"), "p", "Data compares types and rows by column position. Schema also checks top-level names where recorded. Both count errors and unsupported queries as failures when Spark returned rows.");
 add(el("rules"), "p", profile === "full" ? "Full also checks expected SQL errors and their conditions." :
@@ -97,14 +99,36 @@ if (comparison) {
         c.unchanged_failures + " unchanged failures.");
 }
 const cases = suites.flatMap(s => {
+    if (!s.cases.length) {
+        add(el("rules"), "p", s.name + " includes summary counts only. Use SuiteReport::check to retain query details.");
+        return [];
+    }
     el("suite").add(new Option(s.name, s.name));
-    return s.cases.map(q => ({...q, suite: s.name, tables: s.tables}));
+    if (s.setup_failures?.length) {
+        const group = add(el("rules"), "details", "");
+        const count = s.setup_failures.reduce((n, f) => n + f.affected_cases, 0);
+        add(group, "summary", s.name + " / " + s.setup_failures.length +
+            " setup failures blocked " + fmt(count) + " queries");
+        for (const f of s.setup_failures) {
+            add(group, "p", f.first_case + " / ANSI " + (f.ansi ? "on" : "off") +
+                " / " + fmt(f.affected_cases) + " affected");
+            add(group, "pre", f.reason);
+        }
+    }
+    const messages = new Map((s.sql_diagnostics || []).map(d => [d.ansi + "/" + d.id, d.message]));
+    return s.cases.map(q => ({...q, suite: s.name, tables: s.tables,
+        engineMessage: messages.get(q.ansi + "/" + q.id)}));
 });
 const labels = {
     all: "All results", failed: "Failed", passed: "Passed", names: "Column names only",
     type_mismatch: "Type or schema mismatch", value_mismatch: "Value mismatch",
-    error_mismatch: profile === "full" ? "SQL error mismatch" : "Query failed", unsupported: "Unsupported", runner_error: "Runner error"
+    error_mismatch: profile === "full" ? "SQL error mismatch" : "Query failed", unsupported: "Unsupported",
+    input_error: arrow ? "Arrow input rejected" : "Setup SQL rejected",
+    engine_error: "Engine error", timeout: "Timeout", runner_error: "Runner error"
 };
+const problems = ["input_error", "engine_error", "timeout", "runner_error"]
+    .filter(k => summary[k]).map(k => labels[k] + " " + fmt(summary[k]));
+if (problems.length) add(el("rules"), "p", problems.join(" / "));
 function matches(q, status) {
     if (status === "all") return true;
     if (status === "failed") return !!q.failure;
@@ -112,9 +136,11 @@ function matches(q, status) {
     if (status === "names") return q.column_names_only;
     return q.failure?.kind === status;
 }
+el("results").hidden = cases.length === 0;
 for (const [key, label] of Object.entries(labels)) {
     const n = cases.filter(q => matches(q, key)).length;
-    if (n) el("status").add(new Option(label + " (" + fmt(n) + ")", key));
+    // Default to failures only when there are failed queries to inspect.
+    if (n) el("status").add(new Option(label + " (" + fmt(n) + ")", key, key === "failed"));
 }
 function renderCase(q) {
     const details = add(el("cases"), "details", "");
@@ -132,9 +158,11 @@ function renderCase(q) {
         const pair = add(body, "div", "", "pair");
         add(add(pair, "div", "Spark reference"), "pre", q.expected);
         add(add(pair, "div", "Engine reply"), "pre", q.actual ?? "Missing reply");
+        if (q.engineMessage) add(add(body, "div", "Original engine error"), "pre", q.engineMessage);
         if (q.window_us) add(body, "p", "Execution window in Unix microseconds / " + q.window_us.join(" to "), "muted");
-        for (const [name, sql] of Object.entries(q.tables)) add(add(body, "div", "Input view / " + name), "pre", sql);
-        for (const {name, sql} of q.views) add(add(body, "div", "Input view / " + name), "pre", sql);
+        const label = arrow ? "Source SQL for Arrow input / " : "Input view / ";
+        for (const [name, sql] of Object.entries(q.tables)) add(add(body, "div", label + name), "pre", sql);
+        for (const {name, sql} of q.views) add(add(body, "div", label + name), "pre", sql);
     };
 }
 let page = 0;
@@ -148,14 +176,13 @@ function render(index) {
     const pages = Math.ceil(found.length / size);
     el("cases").replaceChildren();
     found.slice(page * size, (page + 1) * size).forEach(renderCase);
-    el("count").textContent = fmt(found.length) + " matching executions";
+    el("count").textContent = fmt(found.length) + (found.length === 1 ? " matching execution" : " matching executions");
     el("page").textContent = pages ? "Page " + (page + 1) + " of " + pages : "No matching cases";
     el("prev").disabled = page === 0;
     el("next").disabled = page + 1 >= pages;
 }
 function reset() {
     el("filters").reset();
-    el("status").value = summary.total === summary.passed ? "all" : "failed";
     render(0);
 }
 el("filters").onsubmit = event => event.preventDefault();

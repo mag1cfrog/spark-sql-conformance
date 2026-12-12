@@ -22,3 +22,19 @@ run `cargo run --locked -- reference --suite documented`.
 
 Run the [registered and documented suites](cli.md) before accepting a
 change. The [Apache suite](apache.md) uses Spark's checked-in golden files.
+
+## Rebuild Arrow inputs
+
+After changing a view definition, regenerate its [Arrow inputs](protocol.md#arrow-inputs).
+The script uses PySpark 4.2.0 with PyArrow 26.0.1. It runs only the
+queries that define input views, in dependency order.
+
+```sh
+uv run --script fixtures/capture_arrow_inputs.py
+git diff -- fixtures/arrow-inputs.json
+uv run --script fixtures/capture_arrow_inputs.py --check
+```
+
+Each group key covers the Spark version, time zone, ANSI setting and
+ordered view names and SQL. CI rebuilds the streams and compares the
+bytes. Review the new inputs before updating any Arrow baselines.
