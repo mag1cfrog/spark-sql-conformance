@@ -11,7 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use spark_sql_conformance::{
-    Case, Outcome, QueryResult, Suite, TypedRows, documented_examples, registered_queries,
+    Case, Outcome, QueryResult, Suite, TypedRows, apache_queries, documented_examples,
+    registered_queries,
 };
 
 fn request<T>(suite: &Suite<T>, name: &str) -> Value {
@@ -116,37 +117,49 @@ fn run<E: Debug, T: Debug + DeserializeOwned>(
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
     const USAGE: &str =
-        "usage: spark-sql-conformance [--suite registered|documented|all] PROGRAM [ARGS...]";
+        "usage: spark-sql-conformance [--suite registered|documented|apache|all] PROGRAM [ARGS...]";
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == "--help" || a == "-h").is_some() {
+        println!("{USAGE}");
+        println!("The default suite is registered. To run all suites on PySpark, use");
+        println!("  spark-sql-conformance --suite all uv run --script adapters/run_pyspark.py");
+        return Ok(ExitCode::SUCCESS);
+    }
     let selection = if args.next_if(|a| a == "--suite").is_some() {
         args.next().ok_or(USAGE)?
     } else {
         "registered".into()
     };
-    let suites: &[&str] = match selection.to_str() {
-        Some("registered") => &["registered"],
-        Some("documented") => &["documented"],
-        Some("all") => &["registered", "documented"],
-        _ => return Err(USAGE.into()),
+    let selected = selection.to_str().ok_or(USAGE)?;
+    let suites: &[&str] = if selected == "all" {
+        &["registered", "documented", "apache"]
+    } else {
+        std::slice::from_ref(&selected)
     };
     let mut command = Command::new(args.next().ok_or(USAGE)?);
     command.args(args);
     let mut passed = true;
     for &name in suites {
-        passed &= if name == "registered" {
-            run(
+        passed &= match name {
+            "registered" => run(
                 &mut command,
                 name,
                 registered_queries()?,
                 registered_matches,
-            )?
-        } else {
-            run(
+            )?,
+            "documented" => run(
                 &mut command,
                 name,
                 documented_examples()?,
                 |case, obs: &Observation<TypedRows>| case.matches(&obs.outcome, obs.window_us),
-            )?
+            )?,
+            "apache" => run(
+                &mut command,
+                name,
+                apache_queries()?,
+                |case, obs: &Observation<QueryResult>| case.expected == obs.outcome,
+            )?,
+            _ => return Err(USAGE.into()),
         };
     }
     Ok(if passed {
@@ -178,6 +191,7 @@ mod tests {
         }
         assert_inputs(&registered_queries()?, "registered");
         assert_inputs(&documented_examples()?, "documented");
+        assert_inputs(&apache_queries()?, "apache");
         Ok(())
     }
 

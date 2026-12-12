@@ -28,14 +28,15 @@
 //! Its type letters collapse integer widths and decimal precisions. The Rust
 //! comparison retains exact types and column names.
 //!
-//! With Java and uv available, run both suites on PySpark 4.2.0 from `conformance/`.
+//! With Java and uv available, run all suites on PySpark 4.2.0 from `conformance/`.
 //!
 //! ```sh
 //! cargo run --locked -- --suite all uv run --script adapters/run_pyspark.py
 //! ```
 //!
-//! Use `--suite documented` for [documented_examples] or `--suite registered`
-//! (the default) for [registered_queries]. Each suite starts a fresh adapter.
+//! Choose `--suite apache` for [apache_queries], `--suite documented` for
+//! [documented_examples] or `--suite registered` (the default) for
+//! [registered_queries]. Each suite starts a fresh adapter.
 //! To test another engine, replace `uv run --script adapters/run_pyspark.py`
 //! with its command. Read one JSON object from stdin with `spark_version`,
 //! `timezone`, `tables`, and an array of `cases` containing only `id`, `ansi`
@@ -50,6 +51,10 @@
 //!   {"id":"example","ansi":false,"result":{"schema":[{"name":"v","type":"long"}],"rows":[["1"],[null]]}}
 //! ]
 //! ```
+//!
+//! For `"suite":"apache"`, use the registered result format with lowercase
+//! boolean text. If Spark rejects the query, return the error condition
+//! instead of a result, e.g. `{"id":"try_element_at.sql#1","ansi":true,"error":"INVALID_INDEX_OF_ZERO"}`.
 //!
 //! When the request includes `"suite":"documented"`, return [TypedRows] or
 //! the exact Spark error condition. Include any types resolved before an
@@ -76,6 +81,13 @@ pub fn registered_queries() -> serde_json::Result<Suite> {
     serde_json::from_str(include_str!("../fixtures/registered-queries.json"))
 }
 
+/// Standalone queries from Apache Spark v4.2.0's SQLQueryTestSuite.
+/// Each ID gives the file name and one-based statement number.
+/// Reproduce with `python3 fixtures/import_apache.py PATH_TO_SQL_TESTS --check`.
+pub fn apache_queries() -> serde_json::Result<Suite<Outcome<QueryResult>>> {
+    serde_json::from_str(include_str!("../fixtures/apache.json"))
+}
+
 /// Reference results for queries sharing one set of logical inputs.
 #[derive(Debug, Deserialize)]
 pub struct Suite<T = QueryResult> {
@@ -85,7 +97,7 @@ pub struct Suite<T = QueryResult> {
     pub timezone: String,
     /// Table name to SELECT statement defining its rows and column names.
     pub tables: BTreeMap<String, String>,
-    /// Each query appears once per ANSI setting.
+    /// Each query appears once per applicable ANSI setting.
     pub cases: Vec<Case<T>>,
 }
 
@@ -149,6 +161,35 @@ mod tests {
         }
         assert_eq!(modes[0].len(), 12);
         assert_eq!(modes[0], modes[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn apache_files_keep_statement_order_and_spark_error_conditions() -> serde_json::Result<()> {
+        let suite = apache_queries()?;
+        assert_eq!(suite.spark_version, "4.2.0");
+        assert_eq!(suite.timezone, "UTC");
+        assert!(suite.tables.is_empty());
+        let mut files = BTreeMap::new();
+        let mut errors = 0;
+        for case in &suite.cases {
+            let (file, _) = case.id.split_once('#').unwrap_or_default();
+            let index = files.entry(file).or_insert(0);
+            *index += 1;
+            assert_eq!(case.id, format!("{file}#{index}"));
+            assert!(case.ansi);
+            match &case.expected {
+                Outcome::Success { result } => {
+                    assert_eq!(result.rows.len(), 1);
+                    assert_eq!(result.rows[0].len(), result.schema.len());
+                }
+                Outcome::Failure { error, types } => {
+                    assert!(!error.is_empty() && types.is_empty());
+                    errors += 1;
+                }
+            }
+        }
+        assert_eq!((files.len(), suite.cases.len(), errors), (9, 223, 35));
         Ok(())
     }
 

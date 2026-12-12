@@ -67,6 +67,12 @@ def typed_rows(frame, types):
     ]
 
 
+def scalar_text(cell):
+    if isinstance(cell, bool):
+        return "true" if cell else "false"
+    return None if cell is None else str(cell)
+
+
 def evaluate(spark, sql, documented):
     start = time.time_ns() // 1000
     types = None
@@ -85,10 +91,7 @@ def evaluate(spark, sql, documented):
             {"name": field.name, "type": field.dataType.jsonValue()}
             for field in frame.schema
         ]
-        rows = [
-            [None if cell is None else str(cell) for cell in row]
-            for row in frame.collect()
-        ]
+        rows = [[scalar_text(cell) for cell in row] for row in frame.collect()]
         return {"result": {"schema": schema, "rows": rows}}
     except PySparkException as exc:
         failure = {"error": exc.getCondition() or str(exc)}
@@ -129,7 +132,7 @@ def main():
             raise RuntimeError(
                 f"Expected {version}, got PySpark {pyspark.__version__} and Spark {spark.version}"
             )
-        if request.get("suite") == "documented":
+        if request.get("suite") in ("documented", "apache"):
             # Error cases report their condition through the protocol. Avoid
             # printing the same stack traces for every expected failure.
             spark.sparkContext.setLogLevel("FATAL")
