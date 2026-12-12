@@ -1,8 +1,11 @@
 //! Convert small, collected Arrow query results using the suite's result format.
 
+mod ipc;
 mod temporal;
 #[cfg(feature = "arrow-variant")]
 mod variant;
+
+pub use ipc::ArrowResult;
 
 use arrow_array::cast::AsArray;
 use arrow_array::temporal_conversions::{date32_to_datetime, timestamp_us_to_datetime};

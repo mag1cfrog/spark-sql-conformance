@@ -8,7 +8,7 @@ mod report;
 mod runner;
 
 #[cfg(feature = "arrow")]
-pub use arrow::FromArrow;
+pub use arrow::{ArrowResult, FromArrow};
 pub use compare::{Expectation, Profile};
 pub use documented::{TypedRows, documented_examples};
 pub use report::{Failure, FailureKind, Report, Summary};

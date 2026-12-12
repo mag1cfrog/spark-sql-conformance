@@ -12,11 +12,13 @@ exclude = [".github/", "release-plz.toml", "docs/**", "!docs/public/sessions.md"
 all-features = true
 
 [features]
-arrow = ["dep:arrow-array", "dep:arrow-schema", "dep:base64"]
+arrow = ["dep:arrow-array", "dep:arrow-buffer", "dep:arrow-ipc", "dep:arrow-schema", "dep:base64"]
 arrow-variant = ["arrow", "dep:parquet-variant", "dep:parquet-variant-json"]
 
 [dependencies]
 arrow-array = { version = "58.4", optional = true }
+arrow-buffer = { version = "58.4", optional = true }
+arrow-ipc = { version = "58.4", optional = true }
 arrow-schema = { version = "58.4", optional = true }
 base64 = { version = "0.22", optional = true }
 chrono = { version = "0.4", default-features = false }
