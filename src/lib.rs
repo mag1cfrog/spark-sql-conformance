@@ -75,16 +75,18 @@
 #[cfg(feature = "arrow")]
 mod arrow;
 mod documented;
+mod report;
 mod runner;
 
 #[cfg(feature = "arrow")]
 pub use arrow::FromArrow;
 pub use documented::{TypedRows, documented_examples};
-pub use runner::{Expectation, Failure, Observation, Outcome, Query, Report};
+pub use report::{Failure, FailureKind, Report, Summary};
+pub use runner::{Expectation, Observation, Outcome, Query};
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Load the two input tables and Spark 4.2.0 results without starting Spark.
 pub fn registered_queries() -> serde_json::Result<Suite> {
@@ -126,7 +128,7 @@ pub struct Case<T = QueryResult> {
 }
 
 /// Compare columns and rows in order, preserving duplicate rows.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct QueryResult {
     /// Executed names and SQL types, excluding nullability and metadata.
     pub schema: Vec<Column>,
@@ -136,7 +138,7 @@ pub struct QueryResult {
 }
 
 /// One scalar output column.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Column {
     /// User-visible name.
     pub name: String,
@@ -189,6 +191,9 @@ mod tests {
             assert_eq!(case.id, format!("{file}#{index}"));
             assert!(case.ansi);
             match &case.expected {
+                Outcome::Unsupported { .. } | Outcome::RunnerError { .. } => {
+                    panic!("invalid reference outcome")
+                }
                 Outcome::Success { result } => {
                     assert_eq!(result.rows.len(), 1);
                     assert_eq!(result.rows[0].len(), result.schema.len());

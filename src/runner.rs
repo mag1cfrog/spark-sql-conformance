@@ -1,13 +1,13 @@
 //! Run queries in a caller-owned session or check observations from an external process.
 
 use std::collections::BTreeMap;
-use std::fmt::{self, Debug};
+use std::fmt::Debug;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Case, QueryResult, Suite, TypedRows};
+use crate::{Case, FailureKind, QueryResult, Report, Suite, TypedRows};
 
 /// The only per-query input exposed to an executor.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -28,9 +28,9 @@ impl<T> Case<T> {
     }
 }
 
-/// A successful result or a Spark error condition. Some execution errors
-/// occur after Spark has already reported the output types.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+/// An observation for one case. Only a matching result or Spark error can pass.
+/// Use the last two variants to record a problem and continue running the suite.
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Outcome<T> {
     Success {
@@ -41,15 +41,24 @@ pub enum Outcome<T> {
         #[serde(default)]
         types: Vec<Value>,
     },
+    Unsupported {
+        #[serde(rename = "unsupported")]
+        reason: String,
+    },
+    RunnerError {
+        #[serde(rename = "runner_error")]
+        reason: String,
+    },
 }
 
 /// One response in an external batch. The runner records its own times for
 /// in-process queries.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Observation<T> {
     pub id: String,
     pub ansi: bool,
     /// Actual query start and end in microseconds since the Unix epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub window_us: Option<[u64; 2]>,
     #[serde(flatten)]
     pub outcome: Outcome<T>,
@@ -65,6 +74,30 @@ pub trait Expectation: Debug + Sized {
         actual: &Outcome<Self::Output>,
         window_us: Option<[u64; 2]>,
     ) -> bool;
+
+    /// Classify a difference after the suite's comparison rules have run.
+    fn mismatch_kind(&self, actual: &Outcome<Self::Output>) -> FailureKind {
+        match actual {
+            Outcome::Success { .. } => FailureKind::ValueMismatch,
+            _ => FailureKind::ErrorMismatch,
+        }
+    }
+}
+
+fn mismatch<T>(
+    expected: &Outcome<T>,
+    actual: &Outcome<T>,
+    same_type: impl FnOnce(&T, &T) -> bool,
+) -> FailureKind {
+    use Outcome::*;
+    match (expected, actual) {
+        (Success { result: a }, Success { result: b }) if same_type(a, b) => {
+            FailureKind::ValueMismatch
+        }
+        (Success { .. }, Success { .. }) => FailureKind::TypeMismatch,
+        (Failure { error: a, .. }, Failure { error: b, .. }) if a == b => FailureKind::TypeMismatch,
+        _ => FailureKind::ErrorMismatch,
+    }
 }
 
 impl Expectation for QueryResult {
@@ -72,6 +105,16 @@ impl Expectation for QueryResult {
 
     fn agrees(case: &Case<Self>, actual: &Outcome<QueryResult>, _: Option<[u64; 2]>) -> bool {
         matches!(actual, Outcome::Success { result } if *result == case.expected)
+    }
+
+    fn mismatch_kind(&self, actual: &Outcome<QueryResult>) -> FailureKind {
+        match actual {
+            Outcome::Success { result } if result.schema != self.schema => {
+                FailureKind::TypeMismatch
+            }
+            Outcome::Success { .. } => FailureKind::ValueMismatch,
+            _ => FailureKind::ErrorMismatch,
+        }
     }
 }
 
@@ -81,6 +124,10 @@ impl Expectation for Outcome<QueryResult> {
     fn agrees(case: &Case<Self>, actual: &Self, _: Option<[u64; 2]>) -> bool {
         *actual == case.expected
     }
+
+    fn mismatch_kind(&self, actual: &Self) -> FailureKind {
+        mismatch(self, actual, |a, b| a.schema == b.schema)
+    }
 }
 
 impl Expectation for Outcome<TypedRows> {
@@ -89,63 +136,9 @@ impl Expectation for Outcome<TypedRows> {
     fn agrees(case: &Case<Self>, actual: &Self, window_us: Option<[u64; 2]>) -> bool {
         case.matches(actual, window_us)
     }
-}
 
-/// A missing or incorrect answer, identified in the same way as the query.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Failure {
-    pub id: String,
-    pub ansi: bool,
-    pub reason: String,
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} ANSI={}: {}", self.id, self.ansi, self.reason)
-    }
-}
-
-/// A completed run. Failures appear in suite order, regardless of reply order.
-#[derive(Debug, PartialEq, Eq)]
-#[must_use]
-pub struct Report {
-    total: usize,
-    failures: Vec<Failure>,
-}
-
-impl Report {
-    pub fn total(&self) -> usize {
-        self.total
-    }
-
-    pub fn passed(&self) -> usize {
-        self.total - self.failures.len()
-    }
-
-    pub fn is_success(&self) -> bool {
-        self.failures.is_empty()
-    }
-
-    pub fn failures(&self) -> &[Failure] {
-        &self.failures
-    }
-
-    fn record<E: Expectation>(
-        &mut self,
-        case: &Case<E>,
-        actual: Option<&Outcome<E::Output>>,
-        window_us: Option<[u64; 2]>,
-    ) {
-        let reason = match actual {
-            None => "missing result".to_owned(),
-            Some(outcome) if E::agrees(case, outcome, window_us) => return,
-            Some(outcome) => format!("expected {:?}, got {outcome:?}", case.expected),
-        };
-        self.failures.push(Failure {
-            id: case.id.clone(),
-            ansi: case.ansi,
-            reason,
-        });
+    fn mismatch_kind(&self, actual: &Self) -> FailureKind {
+        mismatch(self, actual, |a, b| a.types == b.types)
     }
 }
 
@@ -163,16 +156,15 @@ fn query_window(start: SystemTime) -> Option<[u64; 2]> {
 
 impl<E: Expectation> Suite<E> {
     fn report(&self) -> Report {
-        Report {
-            total: self.cases.len(),
-            failures: Vec::new(),
-        }
+        Report::new(self.cases.len())
     }
 
     /// Run each case once, in order. Set up the session time zone and input
     /// tables before calling. Apply the query's ANSI setting before execution.
     /// Return SQL errors as `Ok(Outcome::Failure { .. })` so comparison can
-    /// continue. An outer `Err` stops the run and preserves the caller's error.
+    /// continue. Use [Outcome::Unsupported] for missing engine features and
+    /// [Outcome::RunnerError] for a recoverable execution or conversion issue.
+    /// An outer `Err` stops the run and preserves the caller's error.
     pub fn run<Err>(
         &self,
         mut execute: impl FnMut(Query<'_>) -> Result<Outcome<E::Output>, Err>,

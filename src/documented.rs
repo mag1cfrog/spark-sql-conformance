@@ -1,7 +1,7 @@
 //! Frozen Spark SQL examples from the registration review.
 
 use chrono::{NaiveTime, Timelike};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Case, Outcome, Suite};
@@ -17,7 +17,7 @@ pub fn documented_examples() -> serde_json::Result<Suite<Outcome<TypedRows>>> {
 /// binary as base64, and dates and times as ISO strings. Arrays and structs
 /// are ordered lists. Maps are unordered lists of key-value pairs. Day-time intervals
 /// use microseconds. Calendar and year-month intervals use Spark's JSON text.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypedRows {
     pub types: Vec<Value>,
@@ -168,6 +168,9 @@ mod tests {
             let idx = usize::from(case.ansi);
             assert!(modes[idx].insert(&case.id, &case.sql).is_none());
             match &case.expected {
+                Outcome::Unsupported { .. } | Outcome::RunnerError { .. } => {
+                    panic!("invalid reference outcome")
+                }
                 Outcome::Failure { error, .. } => {
                     errors += 1;
                     assert!(!error.is_empty());
