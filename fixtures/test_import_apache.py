@@ -6,6 +6,20 @@ from import_apache import HEADER, answer, convert
 
 
 class GoldenImport(unittest.TestCase):
+    def test_keep_year_one_and_encode_only_binary_cells_as_base64(self):
+        sql = "select to_timestamp('1', 'y')"
+        golden = (
+            HEADER + sql + "\n-- !query schema\nstruct<to_timestamp(1, y):timestamp>"
+            "\n-- !query output\n0001-01-01 00:00:00\n"
+        )
+        case, = convert("test", f"--- heading ---\n{sql};", golden)
+        self.assertEqual(case["result"]["rows"], [["0001-01-01 00:00:00"]])
+        data = answer("struct<a:binary,b:string,c:binary,d:date,e:float>",
+                      "1\t1\tNULL\t2017-12-12\t1.0")
+        self.assertEqual(data["result"]["rows"], [["MQ==", "1", None, "2017-12-12", "1.0"]])
+        with self.assertRaises(ValueError):
+            answer("struct<b:binary>", "\ufffd")
+
     def test_keep_sql_and_escaped_column_names(self):
         sql = "SELECT 'a;b', ceil(1.5, 0)"
         golden = (

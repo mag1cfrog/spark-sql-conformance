@@ -121,7 +121,7 @@ mod tests {
         let mut errors = 0;
         for case in &suite.cases {
             let (file, _) = case.id.split_once('#').unwrap_or_default();
-            // The first statement of seven coercion files creates view t.
+            // Most coercion files create view t in their first statement.
             let has_view =
                 file.starts_with("typeCoercion/native/") && !file.ends_with("/arrayJoin.sql");
             let index = files.entry(file).or_insert(usize::from(has_view));
@@ -143,7 +143,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((files.len(), suite.cases.len(), errors), (19, 2531, 815));
+        assert_eq!((files.len(), suite.cases.len(), errors), (24, 2921, 1015));
         Ok(())
     }
 

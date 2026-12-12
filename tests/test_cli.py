@@ -66,8 +66,8 @@ class Cli(unittest.TestCase):
         self.assertEqual(report["summary"]["total"], total)
         self.assertEqual(report["summary"]["passed"], 2)
         self.assertEqual(report["coverage"], {
-            "expected_rows": {"passed": 2, "total": 4420},
-            "expected_sql_error": {"passed": 0, "total": 999},
+            "expected_rows": {"passed": 2, "total": 4610},
+            "expected_sql_error": {"passed": 0, "total": 1199},
         })
         self.assertEqual(report["suites"][1]["coverage"]["expected_sql_error"]["total"], 184)
         self.assertEqual(report["summary"]["unsupported"], total - 2)

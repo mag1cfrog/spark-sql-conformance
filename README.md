@@ -19,24 +19,25 @@ spark-sql-conformance reference --format json > reference.json
 
 The binary includes the PySpark script and all three suites. Once installed,
 you can run it outside the checkout. A full reference run should pass all
-5,419 executions. Of these, 4,420 expect rows and 999 expect a specific SQL
+5,809 executions. Of these, 4,610 expect rows and 1,199 expect a specific SQL
 error. Some examples share the same SQL or run twice under different ANSI
-settings. The three suites contain 3,925 distinct SQL statements.
+settings. The three suites contain 4,315 distinct SQL statements.
 
 | Suite | Executions | What the suite checks |
 | --- | ---: | --- |
 | `registered` | 24 | 12 queries over two input tables, with ANSI mode off and on |
 | `documented` | 2,864 | 1,432 documented examples in both ANSI modes |
-| `apache` | 2,531 | Queries from 19 Apache Spark golden files, with ANSI mode on |
+| `apache` | 2,921 | Queries from 24 Apache Spark golden files, with ANSI mode on |
 
 Both `reference` and `run` default to `--suite all`. The documented examples
 include Spark's built-in function examples and extra calls for aliases,
 operators and optional arguments.
 
-The Apache selection covers part of Spark's SQLQueryTestSuite. Seven
+The Apache selection covers part of Spark's SQLQueryTestSuite. Ten
 files start with a temporary view. The suite supplies the view as an
 input and keeps the original statement numbers, so the first query in
 those files is `#2`.
+
 To verify the conversion against a Spark v4.2.0 checkout, run the following
 from the crate directory.
 
