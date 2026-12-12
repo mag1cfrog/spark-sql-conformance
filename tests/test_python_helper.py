@@ -21,7 +21,7 @@ class PythonHelper(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
-        helper = subprocess.check_output(CARGO + ["python-helper"], cwd=ROOT, timeout=180)
+        helper = subprocess.check_output(CARGO + ["--python-helper"], cwd=ROOT, timeout=180)
         (cls.root / "spark_sql_conformance.py").write_bytes(helper)
 
     def adapter(self, source):
@@ -43,9 +43,11 @@ class PythonHelper(unittest.TestCase):
     def test_json_and_noisy_stdout_in_either_protocol(self):
         for stream in (False, True):
             report = self.report("scalar.math.hex/01", """
-import os
+import atexit, os
 def connect(ansi, timezone):
     assert timezone == 'UTC'
+    atexit.register(print, "engine shutdown")
+    atexit.register(os.write, 1, b"late native log")
     print("engine log")
     os.write(1, b'native log')
     return ansi
@@ -77,6 +79,31 @@ def execute(session, sql):
 run(lambda a, tz: None, None, execute)
 """)
         self.assertEqual(report["summary"]["passed"], 2)
+
+    def test_empty_condition_never_falls_back_to_a_message(self):
+        for stream in (False, True):
+            report = self.report("try_aggregates.sql#11", """
+def execute(session, sql):
+    raise SqlError("[DIVIDE_BY_ZERO] unrelated", condition="")
+
+run(lambda a, tz: None, None, execute)
+""", stream=stream, status=2)
+            self.assertNotIn("summary", report)
+            self.assertIn("condition", report["error"])
+
+    def test_lazy_input_rejection_only_blocks_the_current_case(self):
+        rows, _ = self.batch("""
+from spark_sql_conformance import InputError
+
+def execute(db, sql):
+    if sql == 'lazy':
+        raise InputError("unsupported input type")
+    return {"types":["string"],"rows":[["ok"]]}
+
+run(lambda a, tz: {}, lambda db, name, sql: db.update({name: sql}), execute)
+""", [(sql, True, [{"name": "t", "sql": "SELECT 1"}]) for sql in ("lazy", "other")])
+        self.assertEqual(rows[0]["input_error"], "unsupported input type")
+        self.assertIn("result", rows[1])
 
     def test_startup_failure_aborts_before_ready(self):
         report = self.report("scalar.math.hex/01", """

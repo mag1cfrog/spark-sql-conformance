@@ -525,6 +525,27 @@ class Cli(unittest.TestCase):
                         }])
                         self.assertEqual(json.loads(suite["cases"][0]["actual"])["error"], expected)
 
+    def test_failure_output_keeps_original_message(self):
+        reply = {"error": "[42] no function hex(int) on line 3"}
+        run = self.run_cli("run", "--case", "scalar.math.hex/01", "--ansi", "true",
+                           "--", mode="failure:" + json.dumps(reply))
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn(reply["error"], run.stderr)
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX executable")
+    def test_python_helper_name_remains_an_adapter_in_shorthand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = Path(tmp) / "python-helper"
+            adapter.write_text("#!/bin/sh\nexit 49\n", encoding="utf-8")
+            adapter.chmod(0o755)
+            result = subprocess.run(
+                ["cargo", "run", "--quiet", "--locked", "--", "python-helper"],
+                cwd=ROOT, env=dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"]),
+                capture_output=True, text=True, timeout=180,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("49", result.stderr)
+
     def test_sql_condition_preserves_required_types_and_rejects_mixed_outcomes(self):
         args = ("run", "--case", "scalar.misc.raise_error/ordinary-01", "--ansi", "false",
                 "--format", "json", "--")
@@ -538,6 +559,7 @@ class Cli(unittest.TestCase):
         for reply in [{"runner_error": "failed", "condition": "USER_RAISED_EXCEPTION"},
                       {"error": "sql", "engine_error": "panic", "condition": "USER_RAISED_EXCEPTION"},
                       {"error": "sql", "condition": ""},
+                      {"error": "sql", "condition": "[USER_RAISED_EXCEPTION] text"},
                       {"error": "sql", "condition": None}]:
             run = self.run_cli(*args, mode="failure:" + json.dumps(reply))
             self.assertEqual(run.returncode, 2, run.stderr)

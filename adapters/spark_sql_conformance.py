@@ -77,7 +77,7 @@ def _query(execute, session, sql, sql_errors, timed):
                 reply["types"] = exc.types
         else:
             code = getattr(exc, "getCondition", lambda: None)()
-        if code:
+        if code is not None:
             reply["condition"] = code
         return reply
     after = time.time_ns() // 1000
@@ -89,20 +89,18 @@ def _query(execute, session, sql, sql_errors, timed):
 
 @contextmanager
 def _output():
-    # Keep Python prints and native engine logs off the protocol pipe.
-    sys.stdout.flush()
+    # This process serves one request. Keep fd 1 off the protocol pipe
+    # through shutdown, including native stdio buffers and atexit hooks.
     with os.fdopen(os.dup(1), "w", encoding="utf-8") as wire:
         os.dup2(2, 1)
-        try:
-            yield wire
-        finally:
-            sys.stdout.flush()
-            os.dup2(wire.fileno(), 1)
+        sys.stdout.flush()
+        yield wire
 
 
 def run(connect, register, execute, *, sql_errors=(), close=None):
     """Read one CLI request and return observations in request order.
 
+    Standard output stays redirected to stderr until the adapter exits.
     connect(ansi, timezone) opens a session. register(session, name, source)
     receives a SELECT string or a PyArrow table. execute(session, sql)
     returns a result dict or Arrow data. close(session) defaults to calling
@@ -147,6 +145,9 @@ def run(connect, register, execute, *, sql_errors=(), close=None):
             try:
                 reply = blocked or _query(execute, session, case["sql"], sql_errors, timed)
                 line = json.dumps({**row, **reply}, allow_nan=False)
+            except InputError as exc:
+                # Lazy engines may only inspect the input a query reads.
+                line = json.dumps({**row, "input_error": str(exc)})
             except Exception as exc:
                 previous = None
                 kind = "engine_error" if isinstance(exc, EngineError) else "runner_error"

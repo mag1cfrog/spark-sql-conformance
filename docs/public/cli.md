@@ -3,7 +3,7 @@
 ```text
 spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
 spark-sql-conformance reference [OPTIONS]
-spark-sql-conformance python-helper > spark_sql_conformance.py
+spark-sql-conformance --python-helper > spark_sql_conformance.py
 ```
 
 By default `run` starts your [adapter](adapters.md) once per selected suite.

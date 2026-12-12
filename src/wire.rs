@@ -20,13 +20,8 @@ pub(super) struct Response<T> {
 }
 
 fn condition<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
-    let code = String::deserialize(de)?;
-    if code.trim().is_empty() || code.starts_with('[') {
-        return Err(serde::de::Error::custom(
-            "expected a nonempty condition without brackets",
-        ));
-    }
-    Ok(Some(code))
+    // Reject explicit null while allowing an absent field.
+    String::deserialize(de).map(Some)
 }
 
 pub(super) fn batch<T: DeserializeOwned>(output: &[u8]) -> io::Result<Vec<Response<T>>> {

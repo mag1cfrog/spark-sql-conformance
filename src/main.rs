@@ -2,6 +2,7 @@
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
 mod baseline;
+mod condition;
 mod json_slices;
 mod stream;
 mod window;
@@ -161,18 +162,8 @@ fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
             }
         },
         Outcome::Failure { error, types } => {
-            let code = condition.or_else(|| leading_sql_condition(&error).map(str::to_owned));
-            let error = if let Some(condition) = code {
-                diagnostics.push(SqlDiagnostic {
-                    id: id.clone(),
-                    ansi,
-                    message: error,
-                    condition: condition.clone(),
-                });
-                condition
-            } else {
-                error
-            };
+            let error = condition::resolve(&id, ansi, error, condition, diagnostics)
+                .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
             Outcome::Failure { error, types }
         }
         Outcome::Unsupported { reason } => Outcome::Unsupported { reason },
@@ -278,7 +269,7 @@ where
 
 const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
        spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
-       spark-sql-conformance python-helper > spark_sql_conformance.py
+       spark-sql-conformance --python-helper > spark_sql_conformance.py
        spark-sql-conformance [OPTIONS] PROGRAM [ARGS...]
 
   --suite registered|documented|apache|all    Both commands default to all
@@ -299,9 +290,9 @@ fn main() -> ExitCode {
         println!("spark-sql-conformance {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if args.next_if(|arg| arg == "python-helper").is_some() {
+    if args.next_if(|arg| arg == "--python-helper").is_some() {
         if args.next().is_some() {
-            return usage_error("python-helper takes no arguments");
+            return usage_error("--python-helper takes no arguments");
         }
         let source = include_bytes!("../adapters/spark_sql_conformance.py");
         return match io::stdout().write_all(source) {
@@ -477,6 +468,12 @@ fn main() -> ExitCode {
     } else {
         let changed = comparison.as_ref().map(|diff| diff.changed_cases());
         for suite in run.suites() {
+            let messages: std::collections::HashMap<_, _> = suite
+                .sql_diagnostics
+                .iter()
+                .filter(|d| d.message != d.condition)
+                .map(|d| ((d.id.as_str(), d.ansi), &d.message))
+                .collect();
             for failure in suite.report.failures() {
                 let key = (suite.name.as_str(), failure.id.as_str(), failure.ansi);
                 if matches!(
@@ -485,6 +482,9 @@ fn main() -> ExitCode {
                 ) || changed.as_ref().is_none_or(|keys| keys.contains(&key))
                 {
                     eprintln!("{}: {failure}", suite.name);
+                    if let Some(message) = messages.get(&(failure.id.as_str(), failure.ansi)) {
+                        eprintln!("  {message}");
+                    }
                 }
             }
         }

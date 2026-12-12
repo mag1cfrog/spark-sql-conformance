@@ -488,18 +488,18 @@ impl Session {
                 condition,
                 types,
             } => {
-                let error = if let Some(condition) = condition {
-                    self.diagnostics.push(SqlDiagnostic {
-                        id: case.id.into(),
-                        ansi: case.ansi,
-                        message,
-                        condition: condition.clone(),
-                    });
-                    condition
-                } else {
-                    message
-                };
-                Outcome::Failure { error, types }
+                match crate::condition::resolve(
+                    case.id,
+                    case.ansi,
+                    message,
+                    condition,
+                    &mut self.diagnostics,
+                ) {
+                    Ok(error) => Outcome::Failure { error, types },
+                    Err(reason) => Outcome::RunnerError {
+                        reason: reason.into(),
+                    },
+                }
             }
         }
     }

@@ -100,7 +100,7 @@ to your adapter. It requires Python 3.10 or later. This example uses only
 the standard library.
 
 ```sh
-spark-sql-conformance python-helper > spark_sql_conformance.py
+spark-sql-conformance --python-helper > spark_sql_conformance.py
 ```
 
 Save this version of the SQLite example as `check_hex.py`. It handles
@@ -130,7 +130,8 @@ spark-sql-conformance run --case scalar.math.hex/01 --ansi true \
 
 Expect the same mismatch as above. The CLI selects batch or streaming
 output automatically. Add `--stream-timeout-ms 30000` before `--` for
-a per-query deadline.
+a per-query deadline. Call `run` once per adapter process. It reserves
+stdout for replies and redirects engine logs to stderr through shutdown.
 
 For a full adapter, use `run(connect, register, execute, sql_errors=...)`.
 
@@ -151,7 +152,9 @@ During registration, these exceptions block queries sharing the input.
 During execution, the helper sends the original message and any code
 returned by `getCondition()`. You can also raise
 `SqlError(message, condition=code, types=types)` from the helper module
-to supply the planned types. Raise `InputError` for a rejected input or
-`EngineError` for an engine fault. Unexpected callback errors during
+to supply the planned types. Raise `InputError` for a rejected input.
+During execution, this marks only the current query as blocked, so a
+lazy engine can still read other tables. Raise `EngineError` for an
+engine fault. Unexpected callback errors during
 registration or execution count as runner errors. Connection failures
 stop the run.

@@ -3,6 +3,7 @@
 #[cfg(feature = "arrow")]
 mod arrow;
 mod compare;
+mod condition;
 mod coverage;
 mod documented;
 mod inputs;
