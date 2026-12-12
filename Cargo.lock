@@ -903,6 +903,7 @@ dependencies = [
  "chrono",
  "futures-timer",
  "futures-util",
+ "libc",
  "parquet-variant",
  "parquet-variant-json",
  "pollster",

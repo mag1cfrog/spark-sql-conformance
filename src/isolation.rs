@@ -2,16 +2,15 @@
 //! future on the same runtime. A blocking callback needs process isolation.
 
 use std::{
+    future::poll_fn,
     panic::AssertUnwindSafe,
     pin::pin,
+    task::Poll,
     time::{Duration, Instant},
 };
 
 use futures_timer::Delay;
-use futures_util::{
-    FutureExt,
-    future::{Either, select},
-};
+use futures_util::FutureExt;
 
 use crate::ExecutionError;
 
@@ -31,14 +30,27 @@ impl Isolation {
                 return task.await;
             };
             let start = Instant::now();
-            let elapsed = || ExecutionError::timeout(format!("callback exceeded {limit:?}"));
-            if limit.is_zero() {
-                return Err(elapsed());
-            }
-            match select(pin!(task), Delay::new(limit)).await {
-                Either::Left((value, _)) if start.elapsed() < limit => value,
-                _ => Err(elapsed()),
-            }
+            let mut delay = Delay::new(limit);
+            let mut task = pin!(task);
+            let expired = || {
+                Poll::Ready(Err(ExecutionError::timeout(format!(
+                    "callback exceeded {limit:?}"
+                ))))
+            };
+            poll_fn(|cx| {
+                // A busy executor can wake after both setup and the timer are ready.
+                if delay.poll_unpin(cx).is_ready() || start.elapsed() >= limit {
+                    return expired();
+                }
+                let result = task.as_mut().poll(cx);
+                // A synchronous callback can overrun the limit in one poll.
+                if start.elapsed() >= limit {
+                    expired()
+                } else {
+                    result
+                }
+            })
+            .await
         };
         if !self.catch_panics {
             return guarded.await;

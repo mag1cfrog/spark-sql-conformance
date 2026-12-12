@@ -392,6 +392,45 @@ fn caught_panics_and_timeouts_reset_even_with_unchanged_views() -> io::Result<()
 }
 
 #[test]
+fn an_expired_callback_does_not_resume_after_setup() -> io::Result<()> {
+    use std::future::poll_fn;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    let limit = Duration::from_millis(100);
+    let suite = SparkSuite::registered()
+        .with_case("empty_rollup")
+        .with_ansi(false)
+        .with_timeout(limit);
+    let mut started = false;
+    let mut run = Box::pin(suite.run_async(async |_| {
+        let mut pending = true;
+        poll_fn(|cx| {
+            if std::mem::take(&mut pending) {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+        started = true;
+        Ok(empty_rollup())
+    }));
+    // The executor is busy until both setup and the timeout are ready.
+    assert!(
+        run.as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    std::thread::sleep(limit);
+    let report = pollster::block_on(run)?;
+    assert!(!started);
+    assert_eq!(report.summary().timeout, 1);
+    Ok(())
+}
+
+#[test]
 fn late_blocking_results_fail_and_default_panics_propagate() -> io::Result<()> {
     use std::time::Duration;
     let probe = || {

@@ -2,7 +2,7 @@
 //! a worker needs cleanup. The signal handler never touches a process ID.
 
 use signal_hook::{
-    consts::{SIGINT, SIGTERM},
+    consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM},
     flag, low_level,
 };
 use std::io;
@@ -11,8 +11,24 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 static IDLE: AtomicBool = AtomicBool::new(true);
 static SIGNAL: AtomicUsize = AtomicUsize::new(0);
 
+// Preserve inherited dispositions, including SIGHUP ignored by nohup.
+fn is_ignored(signal: libc::c_int) -> io::Result<bool> {
+    let mut action = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+    // SAFETY: A null second argument only queries the disposition. On
+    // success sigaction writes the handler into our aligned output buffer.
+    unsafe {
+        if libc::sigaction(signal, std::ptr::null(), action.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((*action.as_ptr()).sa_sigaction == libc::SIG_IGN)
+    }
+}
+
 pub(crate) fn install() -> io::Result<()> {
-    for signal in [SIGINT, SIGTERM] {
+    for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
+        if is_ignored(signal)? {
+            continue;
+        }
         // Record first so a signal racing with cleanup cannot be lost.
         flag::register_usize(signal, &SIGNAL, signal as usize)?;
         flag::register_conditional_default(signal, &IDLE)?;

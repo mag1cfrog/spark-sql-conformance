@@ -680,14 +680,29 @@ class Cli(unittest.TestCase):
         args = [binary, "run", "--case", "empty_rollup", "--stream-timeout-ms", "10000",
                 "--", sys.executable, str(Path(__file__).resolve()), "--adapter",
                 "stream_cancel", "--suite", "child argument"]
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        # Shells can ignore SIGQUIT for background jobs. Set the disposition
+        # only in the child, and suppress core dumps when testing SIGQUIT.
+        launch = """
+import os, resource, signal, sys
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+signal.signal(int(sys.argv[1]), signal.SIG_DFL)
+signal.signal(signal.SIGHUP, signal.SIG_IGN if sys.argv[2] else signal.SIG_DFL)
+os.execv(sys.argv[3], sys.argv[3:])
+"""
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+            nohup = sig == signal.SIGTERM
+            command = [sys.executable, "-c", launch, str(int(sig)), "nohup" if nohup else "", *args]
             with self.subTest(sig=sig), tempfile.TemporaryFile() as out:
-                with subprocess.Popen(args, cwd=ROOT, start_new_session=True,
+                with subprocess.Popen(command, cwd=ROOT, start_new_session=True,
                                       stdout=out, stderr=subprocess.PIPE) as cli:
                     worker = None
                     try:
                         self.assertTrue(select.select([cli.stderr], [], [], 5)[0], "adapter did not start")
                         worker = int(cli.stderr.readline())
+                        if nohup:
+                            os.killpg(cli.pid, signal.SIGHUP)
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                cli.wait(timeout=0.2)
                         os.killpg(cli.pid, sig)
                         self.assertEqual(cli.wait(timeout=5), -sig)
                         with self.assertRaises(ProcessLookupError):
