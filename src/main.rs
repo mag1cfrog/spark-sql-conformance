@@ -5,7 +5,7 @@ mod baseline;
 
 use std::error::Error;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
@@ -86,15 +86,35 @@ impl Options {
 // Adapters can use one result shape across collections. Keep accepting
 // responses from existing executors, including the bundled Spark capture.
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum Reply<T> {
     Common(SqlResult),
+    Arrow {
+        ipc_base64: String,
+        types: Option<Vec<serde_json::Value>>,
+    },
     Legacy(T),
 }
 
-fn normalize<T: TryFrom<SqlResult, Error = std::io::Error>>(
+#[cfg(feature = "arrow")]
+fn decode_ipc(encoded: String, types: Option<Vec<serde_json::Value>>) -> io::Result<SqlResult> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use spark_sql_conformance::ArrowResult;
+
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let result = ArrowResult::from_ipc(bytes)?;
+    match types {
+        Some(types) => result.with_types(types),
+        None => result,
+    }
+    .into_sql_result()
+}
+
+fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
     observation: Observation<Reply<T>>,
-) -> Observation<T> {
+) -> io::Result<Observation<T>> {
     let Observation {
         id,
         ansi,
@@ -102,26 +122,41 @@ fn normalize<T: TryFrom<SqlResult, Error = std::io::Error>>(
         outcome,
     } = observation;
     let outcome = match outcome {
-        Outcome::Success {
-            result: Reply::Common(rows),
-        } => rows
-            .into_outcome()
-            .unwrap_or_else(|error| Outcome::RunnerError {
-                reason: error.to_string(),
-            }),
-        Outcome::Success {
-            result: Reply::Legacy(result),
-        } => Outcome::Success { result },
+        Outcome::Success { result } => match result {
+            Reply::Legacy(rows) => Outcome::Success { result: rows },
+            Reply::Common(rows) => {
+                rows.into_outcome()
+                    .unwrap_or_else(|error| Outcome::RunnerError {
+                        reason: error.to_string(),
+                    })
+            }
+            Reply::Arrow { ipc_base64, types } => {
+                #[cfg(not(feature = "arrow"))]
+                {
+                    let _ = (ipc_base64, types);
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Arrow IPC replies require building the CLI with --features arrow",
+                    ));
+                }
+                #[cfg(feature = "arrow")]
+                decode_ipc(ipc_base64, types)
+                    .and_then(SqlResult::into_outcome)
+                    .unwrap_or_else(|error| Outcome::RunnerError {
+                        reason: format!("Arrow IPC result: {error}"),
+                    })
+            }
+        },
         Outcome::Failure { error, types } => Outcome::Failure { error, types },
         Outcome::Unsupported { reason } => Outcome::Unsupported { reason },
         Outcome::RunnerError { reason } => Outcome::RunnerError { reason },
     };
-    Observation {
+    Ok(Observation {
         id,
         ansi,
         window_us,
         outcome,
-    }
+    })
 }
 
 fn run<E: Expectation + Serialize>(
@@ -164,7 +199,7 @@ where
         serde_json::from_slice::<Vec<Observation<Reply<E::Output>>>>(&output.stdout)?
             .into_iter()
             .map(normalize)
-            .collect::<Vec<_>>();
+            .collect::<io::Result<Vec<_>>>()?;
     Ok(Some(SuiteReport::check(
         name,
         suite,

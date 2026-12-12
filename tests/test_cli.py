@@ -24,7 +24,7 @@ def adapter(mode):
     batch = json.load(sys.stdin)
     # Option-like arguments after the program must reach the child unchanged.
     assert sys.argv[3:] == ["--suite", "child argument"]
-    if mode == "arrow":
+    if mode == "arrow" or batch.get("input_mode") == "arrow":
         assert batch["input_mode"] == "arrow" and not batch["tables"]
         assert set(batch["arrow_inputs"]) == {q["input_id"] for q in batch["cases"]}
         for tables in batch["arrow_inputs"].values():
@@ -33,7 +33,7 @@ def adapter(mode):
                 assert set(table) == {"name", "ipc_base64"}
                 assert base64.b64decode(table["ipc_base64"], validate=True).startswith(b"\xff" * 4)
     for q in batch["cases"]:
-        if mode == "arrow":
+        if batch.get("input_mode") == "arrow":
             assert set(q) == {"id", "sql", "ansi", "input_id"}
             continue
         assert set(q) - {"views"} == {"id", "sql", "ansi"}
@@ -53,7 +53,23 @@ def adapter(mode):
     reply = []
     for case in batch["cases"]:
         entry = {"id": case["id"], "ansi": case["ansi"]}
-        if mode == "common":
+        if mode.startswith("ipc"):
+            # partition_input selects the complete customers table in ID order.
+            tables = batch.get("arrow_inputs")
+            if tables is None:
+                tables = json.loads((ROOT / "fixtures/arrow-inputs.json").read_text())
+            stream = next(t["ipc_base64"] for group in tables.values() for t in group
+                          if t["name"] == "customers")
+            entry["result"] = {"ipc_base64": stream}
+            if case["ansi"]:
+                entry["result"].update({
+                    "ipc": {"types": ["integer", None, "string"]},
+                    "ipc_base64": {"ipc_base64": "!"},
+                    "ipc_truncated": {"ipc_base64": stream[:32]},
+                    "ipc_width": {"types": ["integer"]},
+                    "ipc_mixed": {"schema": [], "rows": []},
+                }[mode])
+        elif mode == "common":
             entry["result"] = {
                 "empty_rollup": {"names": ["n", "total"], "types": ["long", "long"], "rows": [[0, None]]},
                 "scalar.math.hex/01": {"names": ["hex(17)"], "types": ["string"], "rows": [["11"]]},
@@ -144,6 +160,35 @@ class Cli(unittest.TestCase):
         reference = self.run_cli("reference", "--inputs", "arrow", arrow=True)
         self.assertEqual(reference.returncode, 2)
         self.assertIn("always uses SQL inputs", reference.stderr)
+
+    def test_arrow_replies_are_independent_of_input_mode(self):
+        args = ("run", "--case", "partition_input", "--format", "json")
+        missing = self.run_cli(*args, "--", mode="ipc")
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("--features arrow", json.loads(missing.stdout)["error"])
+        for inputs in ("sql", "arrow"):
+            with self.subTest(inputs=inputs):
+                result = self.run_cli(*args, "--inputs", inputs, "--", mode="ipc", arrow=True)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["input_mode"], inputs)
+                self.assertEqual(report["summary"]["passed"], 2)
+
+    def test_bad_arrow_payload_fails_only_its_case(self):
+        args = ("run", "--case", "partition_input", "--format", "json", "--")
+        for mode in ("ipc_base64", "ipc_truncated", "ipc_width"):
+            with self.subTest(mode=mode):
+                result = self.run_cli(*args, mode=mode, arrow=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["summary"]["passed"], 1)
+                self.assertEqual(report["summary"]["runner_error"], 1)
+                failure, = report["suites"][0]["failures"]
+                self.assertTrue(failure["ansi"])
+                self.assertIn("Arrow IPC result", failure["reason"])
+        mixed = self.run_cli(*args, mode="ipc_mixed", arrow=True)
+        self.assertEqual(mixed.returncode, 2, mixed.stderr)
+        self.assertNotIn("summary", json.loads(mixed.stdout))
 
     def test_one_result_shape_works_for_all_collections(self):
         for case in ("empty_rollup", "scalar.math.hex/01", "ceil-floor-with-scale-param.sql#1"):

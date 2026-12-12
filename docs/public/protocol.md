@@ -91,6 +91,39 @@ element type forbids nulls. Send the cell as a JSON array.
 Existing adapters can keep using the suite-specific formats below.
 Choose one format for each result.
 
+## Arrow results
+
+If your engine returns Arrow tables, build the CLI with `--features arrow`.
+You can return an Arrow result with either SQL or Arrow inputs. The
+`--inputs` flag only controls how the adapter receives tables.
+
+Write one uncompressed Arrow IPC stream per query. Include the schema
+even when the query returns no rows. This Python example takes a PyArrow
+table and returns the observation for one case.
+
+```python
+import base64
+import pyarrow as pa
+
+def observation(case, table):
+    buf = pa.BufferOutputStream()
+    with pa.ipc.new_stream(buf, table.schema) as writer:
+        writer.write_table(table)
+    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+    return {"id": case["id"], "ansi": case["ansi"],
+            "result": {"ipc_base64": encoded}}
+```
+
+The CLI infers types from the schema. If your engine knows a Spark type
+that Arrow leaves ambiguous, add `result.types` with one Spark JSON type
+per column. Use `null` for each column you want the CLI to infer.
+For [queries that read the clock](#documented-results), include `window_us`
+alongside `result`.
+
+Invalid base64, truncated streams and incompatible types count as
+`runner_error` for that case. Mixing `ipc_base64` and `rows` in one result
+or running a CLI built without `arrow` stops the batch without a score.
+
 ## Registered and Apache results
 
 Return the executed columns in `result.schema` and rows in `result.rows`.
