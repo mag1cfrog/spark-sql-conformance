@@ -4,7 +4,8 @@ use chrono::{NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Case, Outcome, Suite};
+use crate::compare::{Difference, columns, rows};
+use crate::{Case, Expectation, FailureKind, Outcome, Suite};
 
 /// Load the 1,432 documented queries in both ANSI modes. These examples
 /// compare executed types and row multisets. Column labels were not captured.
@@ -28,39 +29,67 @@ impl Case<Outcome<TypedRows>> {
     /// Check a documented query. Clock queries require the actual query's
     /// start and finish times in microseconds since the Unix epoch.
     pub fn matches(&self, actual: &Outcome<TypedRows>, window_us: Option<[u64; 2]>) -> bool {
-        let (Outcome::Success { result: expected }, Outcome::Success { result }) =
-            (&self.expected, actual)
-        else {
-            return &self.expected == actual;
-        };
-        if expected.types != result.types
-            || expected.rows.len() != result.rows.len()
-            || result.rows.iter().any(|r| r.len() != result.types.len())
-        {
-            return false;
+        Outcome::agrees(self, actual, window_us)
+    }
+
+    pub(crate) fn compare_rows(
+        &self,
+        expected: &TypedRows,
+        actual: &TypedRows,
+        window_us: Option<[u64; 2]>,
+    ) -> Option<Difference> {
+        if let Some(diff) = columns(&expected.types, &actual.types) {
+            return Some(diff);
         }
-        let first = result.rows.first().and_then(|row| row.first());
+        if expected.rows.len() != actual.rows.len()
+            || actual.rows.iter().any(|r| r.len() != actual.types.len())
+        {
+            return rows(&expected.rows, &actual.rows);
+        }
+        let first = actual.rows.first().and_then(|row| row.first());
         match self.id.as_str() {
             "scalar.datetime.unix_timestamp/01"
             | "scalar.datetime.current_time/01"
             | "scalar.datetime.current_time/02"
             | "scalar.datetime.current_time/03"
             | "scalar.datetime.current_time/04"
-            | "scalar.datetime.current_time/05" => first
-                .zip(window_us)
-                .is_some_and(|(cell, window)| clock_matches(&result.types[0], cell, window)),
+            | "scalar.datetime.current_time/05" => {
+                let Some(window) = window_us else {
+                    return Some((
+                        FailureKind::RunnerError,
+                        "clock query requires window_us".into(),
+                    ));
+                };
+                let valid = first
+                    .zip(actual.types.first())
+                    .is_some_and(|(cell, ty)| clock_matches(ty, cell, window));
+                (!valid).then(|| (FailureKind::ValueMismatch, format!(
+                    "expected a clock value at the declared precision within window_us {window:?}, got {}",
+                    first.unwrap_or(&Value::Null)
+                )))
+            }
             // All three values tie. Every row of the same window must agree.
             "aggregate.aggregate.mode/04" | "window.window.mode/04" => {
-                matches!(first.and_then(Value::as_i64), Some(-10 | 0 | 10))
-                    && result.rows.iter().all(|r| r.first() == first)
+                let valid = matches!(first.and_then(Value::as_i64), Some(-10 | 0 | 10))
+                    && actual.rows.iter().all(|r| r.first() == first);
+                (!valid).then(|| {
+                    (
+                        FailureKind::ValueMismatch,
+                        format!(
+                            "expected a consistent mode of -10, 0 or 10, got {}",
+                            Value::from(actual.rows.clone())
+                        ),
+                    )
+                })
             }
+            _ if expected.rows == actual.rows => None,
             _ => {
                 let set = matches!(
                     self.id.as_str(),
                     "aggregate.aggregate.collect_set/01" | "window.window.collect_set/01"
                 );
-                expected.rows == result.rows
-                    || canonical_rows(expected, set) == canonical_rows(result, set)
+                rows(&canonical_rows(expected, set), &canonical_rows(actual, set))
+                    .map(|(kind, reason)| (kind, format!("after sorting, {reason}")))
             }
         }
     }

@@ -1,13 +1,12 @@
 //! Run queries in a caller-owned session or check observations from an external process.
 
 use std::collections::BTreeMap;
-use std::fmt::Debug;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Case, FailureKind, QueryResult, Report, Suite, TypedRows};
+use crate::{Case, Expectation, Report, Suite};
 
 /// The only per-query input exposed to an executor.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -62,84 +61,6 @@ pub struct Observation<T> {
     pub window_us: Option<[u64; 2]>,
     #[serde(flatten)]
     pub outcome: Outcome<T>,
-}
-
-/// The reference format determines the comparison rules and result type.
-/// Callers supply query results. They do not implement this trait.
-pub trait Expectation: Debug + Sized {
-    type Output: Debug;
-
-    fn agrees(
-        case: &Case<Self>,
-        actual: &Outcome<Self::Output>,
-        window_us: Option<[u64; 2]>,
-    ) -> bool;
-
-    /// Classify a difference after the suite's comparison rules have run.
-    fn mismatch_kind(&self, actual: &Outcome<Self::Output>) -> FailureKind {
-        match actual {
-            Outcome::Success { .. } => FailureKind::ValueMismatch,
-            _ => FailureKind::ErrorMismatch,
-        }
-    }
-}
-
-fn mismatch<T>(
-    expected: &Outcome<T>,
-    actual: &Outcome<T>,
-    same_type: impl FnOnce(&T, &T) -> bool,
-) -> FailureKind {
-    use Outcome::*;
-    match (expected, actual) {
-        (Success { result: a }, Success { result: b }) if same_type(a, b) => {
-            FailureKind::ValueMismatch
-        }
-        (Success { .. }, Success { .. }) => FailureKind::TypeMismatch,
-        (Failure { error: a, .. }, Failure { error: b, .. }) if a == b => FailureKind::TypeMismatch,
-        _ => FailureKind::ErrorMismatch,
-    }
-}
-
-impl Expectation for QueryResult {
-    type Output = QueryResult;
-
-    fn agrees(case: &Case<Self>, actual: &Outcome<QueryResult>, _: Option<[u64; 2]>) -> bool {
-        matches!(actual, Outcome::Success { result } if *result == case.expected)
-    }
-
-    fn mismatch_kind(&self, actual: &Outcome<QueryResult>) -> FailureKind {
-        match actual {
-            Outcome::Success { result } if result.schema != self.schema => {
-                FailureKind::TypeMismatch
-            }
-            Outcome::Success { .. } => FailureKind::ValueMismatch,
-            _ => FailureKind::ErrorMismatch,
-        }
-    }
-}
-
-impl Expectation for Outcome<QueryResult> {
-    type Output = QueryResult;
-
-    fn agrees(case: &Case<Self>, actual: &Self, _: Option<[u64; 2]>) -> bool {
-        *actual == case.expected
-    }
-
-    fn mismatch_kind(&self, actual: &Self) -> FailureKind {
-        mismatch(self, actual, |a, b| a.schema == b.schema)
-    }
-}
-
-impl Expectation for Outcome<TypedRows> {
-    type Output = TypedRows;
-
-    fn agrees(case: &Case<Self>, actual: &Self, window_us: Option<[u64; 2]>) -> bool {
-        case.matches(actual, window_us)
-    }
-
-    fn mismatch_kind(&self, actual: &Self) -> FailureKind {
-        mismatch(self, actual, |a, b| a.types == b.types)
-    }
 }
 
 fn micros(t: SystemTime) -> Option<u64> {
@@ -231,7 +152,7 @@ impl<E: Expectation> Suite<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registered_queries;
+    use crate::{QueryResult, registered_queries};
     use serde_json::json;
     use std::error::Error;
 

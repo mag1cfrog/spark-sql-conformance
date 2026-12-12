@@ -160,3 +160,63 @@ fn an_entry_with_two_different_outcomes_is_invalid() {
     let entry = json!({"id":"x","ansi":false,"unsupported":"feature","error":"OTHER"});
     assert!(serde_json::from_value::<Observation<QueryResult>>(entry).is_err());
 }
+
+#[test]
+fn reports_only_the_first_different_cell_after_canonicalization() -> TestResult {
+    let suite: Suite<Outcome<TypedRows>> = serde_json::from_value(json!({
+        "spark_version":"4.2.0","timezone":"UTC","tables":{},
+        "cases":[{"id":"rows","ansi":true,"sql":"SELECT a,b FROM t",
+            "result":{"types":["integer","string"],"rows":[[2,"right"],[1,"same"]]}}]
+    }))?;
+    let check = |rows: serde_json::Value| {
+        suite.run(|_| {
+            Ok::<_, serde_json::Error>(Outcome::Success {
+                result: TypedRows {
+                    types: vec![json!("integer"), json!("string")],
+                    rows: serde_json::from_value(rows.clone())?,
+                },
+            })
+        })
+    };
+    let report = check(json!([[1, "same"], [2, null]]))?;
+    assert_eq!(
+        report.failures()[0].reason,
+        "after sorting, row 2, column 2 expected \"right\", got null"
+    );
+    let report = check(json!([[2, "right"], [1]]))?;
+    assert_eq!(report.failures()[0].reason, "row 2 expected 2 cells, got 1");
+    assert!(check(json!([[1, "same"], [2, "right"]]))?.is_success());
+    Ok(())
+}
+
+#[test]
+fn distinguishes_missing_timing_from_a_stale_value() -> TestResult {
+    let mut suite = spark_sql_conformance::documented_examples()?;
+    suite
+        .cases
+        .retain(|c| c.id == "scalar.datetime.unix_timestamp/01");
+    let observations = [false, true].map(|ansi| Observation {
+        id: "scalar.datetime.unix_timestamp/01".into(),
+        ansi,
+        window_us: ansi.then_some([1_000_000, 2_000_000]),
+        outcome: Outcome::Success {
+            result: TypedRows {
+                types: vec![json!("long")],
+                rows: vec![vec![json!(0)]],
+            },
+        },
+    });
+    let report = suite.check_batch(&observations, UNIX_EPOCH, SystemTime::now())?;
+    assert_eq!(report.summary().runner_error, 1);
+    assert_eq!(report.summary().value_mismatch, 1);
+    assert_eq!(
+        report.failures()[0].reason,
+        "clock query requires window_us"
+    );
+    assert!(
+        report.failures()[1]
+            .reason
+            .contains("window_us [1000000, 2000000], got 0")
+    );
+    Ok(())
+}

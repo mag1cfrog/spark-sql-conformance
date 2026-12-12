@@ -136,13 +136,10 @@ impl Report {
     ) {
         let (kind, reason) = match actual {
             None => (FailureKind::RunnerError, "missing result".to_owned()),
-            Some(Outcome::Unsupported { reason }) => (FailureKind::Unsupported, reason.clone()),
-            Some(Outcome::RunnerError { reason }) => (FailureKind::RunnerError, reason.clone()),
-            Some(outcome) if E::agrees(case, outcome, window_us) => return,
-            Some(outcome) => (
-                case.expected.mismatch_kind(outcome),
-                format!("expected {:?}, got {outcome:?}", case.expected),
-            ),
+            Some(outcome) => match E::difference(case, outcome, window_us) {
+                None => return,
+                Some(difference) => difference,
+            },
         };
         self.failures.push(Failure {
             id: case.id.clone(),

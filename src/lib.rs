@@ -2,15 +2,17 @@
 
 #[cfg(feature = "arrow")]
 mod arrow;
+mod compare;
 mod documented;
 mod report;
 mod runner;
 
 #[cfg(feature = "arrow")]
 pub use arrow::FromArrow;
+pub use compare::Expectation;
 pub use documented::{TypedRows, documented_examples};
 pub use report::{Failure, FailureKind, Report, Summary};
-pub use runner::{Expectation, Observation, Outcome, Query};
+pub use runner::{Observation, Outcome, Query};
 
 use std::collections::BTreeMap;
 
