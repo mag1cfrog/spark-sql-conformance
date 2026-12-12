@@ -6,7 +6,13 @@ description = "Spark SQL reference queries, input tables and typed results for e
 license = "Apache-2.0"
 repository = "https://github.com/mag1cfrog/delta-arrow-reader"
 
+[features]
+arrow = ["dep:arrow-array", "dep:arrow-schema", "dep:base64"]
+
 [dependencies]
+arrow-array = { version = "58.4", optional = true }
+arrow-schema = { version = "58.4", optional = true }
+base64 = { version = "0.22", optional = true }
 chrono = { version = "0.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -23,6 +23,10 @@
 //! }
 //! ```
 //!
+//! Enable the optional `arrow` feature if your session returns Arrow 58
+//! record batches. Use `Outcome::from_batch` for one batch or
+//! `Outcome::from_arrow` for a schema and any number of batches.
+//!
 //! To replay with the [Apache DataFusion Spark runner](https://github.com/apache/datafusion-spark/tree/main/crates/sqllogictest/scripts),
 //! run `cargo run -p spark-sql-conformance --example export_slt > analytics.slt`.
 //! Its type letters collapse integer widths and decimal precisions. The Rust
@@ -68,9 +72,13 @@
 //! ]
 //! ```
 
+#[cfg(feature = "arrow")]
+mod arrow;
 mod documented;
 mod runner;
 
+#[cfg(feature = "arrow")]
+pub use arrow::FromArrow;
 pub use documented::{TypedRows, documented_examples};
 pub use runner::{Expectation, Failure, Observation, Outcome, Query, Report};
 
