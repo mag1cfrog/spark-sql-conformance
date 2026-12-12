@@ -2,14 +2,17 @@
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
 use std::error::Error;
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use spark_sql_conformance::{
-    Case, Expectation, Observation, Suite, apache_queries, documented_examples, registered_queries,
+    Case, Expectation, Observation, Report, Suite, Summary, apache_queries, documented_examples,
+    registered_queries,
 };
 
 fn request<T>(suite: &Suite<T>, name: &str) -> Value {
@@ -26,11 +29,19 @@ fn request<T>(suite: &Suite<T>, name: &str) -> Value {
     batch
 }
 
+#[derive(Serialize)]
+struct SuiteReport {
+    name: &'static str,
+    spark_version: String,
+    #[serde(flatten)]
+    report: Report,
+}
+
 fn run<E: Expectation>(
     command: &mut Command,
-    name: &str,
+    name: &'static str,
     suite: Suite<E>,
-) -> Result<bool, Box<dyn Error>>
+) -> Result<SuiteReport, Box<dyn Error>>
 where
     E::Output: DeserializeOwned,
 {
@@ -52,55 +63,139 @@ where
     sent?;
     let observations: Vec<Observation<E::Output>> = serde_json::from_slice(&output.stdout)?;
     let report = suite.check_batch(&observations, start, end)?;
-    for failure in report.failures() {
-        eprintln!("{failure}");
-    }
-    println!(
-        "{name}: {}/{} passed against Spark {}",
-        report.passed(),
-        report.total(),
-        suite.spark_version
-    );
-    Ok(report.is_success())
+    Ok(SuiteReport {
+        name,
+        spark_version: suite.spark_version,
+        report,
+    })
 }
 
-fn main() -> Result<ExitCode, Box<dyn Error>> {
-    const USAGE: &str =
-        "usage: spark-sql-conformance [--suite registered|documented|apache|all] PROGRAM [ARGS...]";
+const USAGE: &str =
+    "usage: spark-sql-conformance run [--suite SUITE] [--format text|json] -- PROGRAM [ARGS...]
+       spark-sql-conformance [--suite SUITE] [--format text|json] PROGRAM [ARGS...]
+
+SUITE is registered, documented, apache or all. The run command defaults to all.
+Omitting run keeps the original registered default. Program arguments pass through unchanged.";
+
+const REPORT_VERSION: u32 = 1;
+
+fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
-    if args.next_if(|a| a == "--help" || a == "-h").is_some() {
-        println!("{USAGE}");
-        println!("The default suite is registered. To run all suites on PySpark, use");
-        println!("  spark-sql-conformance --suite all uv run --script adapters/run_pyspark.py");
-        return Ok(ExitCode::SUCCESS);
+    if args.next_if(|a| a == "--version" || a == "-V").is_some() {
+        println!("spark-sql-conformance {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
     }
-    let selection = if args.next_if(|a| a == "--suite").is_some() {
-        args.next().ok_or(USAGE)?
-    } else {
-        "registered".into()
+    let run_all = args.next_if(|a| a == "run").is_some();
+    let mut selection = OsString::from(if run_all { "all" } else { "registered" });
+    let mut json = false;
+    while let Some(arg) = args.peek() {
+        if arg == "--" {
+            args.next();
+            break;
+        } else if arg == "--suite" {
+            args.next();
+            selection = args.next().unwrap_or_default();
+        } else if arg == "--format" {
+            args.next();
+            match args.next().as_deref().and_then(|s| s.to_str()) {
+                Some("text") => json = false,
+                Some("json") => json = true,
+                _ => return usage_error("expected --format text or --format json"),
+            }
+        } else if arg == "--help" || arg == "-h" {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        } else if arg.as_encoded_bytes().starts_with(b"-") {
+            return usage_error(&format!("unknown option {}", arg.to_string_lossy()));
+        } else {
+            break;
+        }
+    }
+    let names: &[&str] = match selection.to_str() {
+        Some("all") => &["registered", "documented", "apache"],
+        Some("registered") => &["registered"],
+        Some("documented") => &["documented"],
+        Some("apache") => &["apache"],
+        _ => return usage_error("unknown suite"),
     };
-    let selected = selection.to_str().ok_or(USAGE)?;
-    let suites: &[&str] = if selected == "all" {
-        &["registered", "documented", "apache"]
-    } else {
-        std::slice::from_ref(&selected)
+    let Some(program) = args.next() else {
+        return usage_error("missing executor command");
     };
-    let mut command = Command::new(args.next().ok_or(USAGE)?);
+    let mut command = Command::new(program);
     command.args(args);
-    let mut passed = true;
-    for &name in suites {
-        passed &= match name {
-            "registered" => run(&mut command, name, registered_queries()?)?,
-            "documented" => run(&mut command, name, documented_examples()?)?,
-            "apache" => run(&mut command, name, apache_queries()?)?,
-            _ => return Err(USAGE.into()),
-        };
+
+    let mut reports = Vec::new();
+    for &name in names {
+        match run_suite(&mut command, name) {
+            Ok(report) => reports.push(report),
+            Err(error) => {
+                let message = format!("{name}: {error}");
+                if json {
+                    println!(
+                        "{}",
+                        json!({"report_version":REPORT_VERSION, "error":message})
+                    );
+                }
+                eprintln!("{message}");
+                return ExitCode::from(2);
+            }
+        }
     }
-    Ok(if passed {
+    let summary = Summary::from_reports(reports.iter().map(|s| &s.report));
+    if json {
+        println!(
+            "{}",
+            json!({"report_version":REPORT_VERSION, "summary":summary, "suites":reports})
+        );
+    } else {
+        for suite in &reports {
+            for failure in suite.report.failures() {
+                eprintln!("{}: {failure}", suite.name);
+            }
+            println!(
+                "{}: {}/{} passed against Spark {}",
+                suite.name,
+                suite.report.passed(),
+                suite.report.total(),
+                suite.spark_version
+            );
+        }
+        if let Some(percent) = summary.compatibility_percent {
+            println!(
+                "Compatibility: {}/{} ({percent:.2}%)",
+                summary.passed, summary.total
+            );
+        }
+        if summary.passed != summary.total {
+            println!(
+                "Value mismatch: {}  Type mismatch: {}  Error mismatch: {}  Unsupported: {}  Runner error: {}",
+                summary.value_mismatch,
+                summary.type_mismatch,
+                summary.error_mismatch,
+                summary.unsupported,
+                summary.runner_error
+            );
+        }
+    }
+    if summary.total == summary.passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
-    })
+    }
+}
+
+fn usage_error(message: &str) -> ExitCode {
+    eprintln!("{message}\n{USAGE}");
+    ExitCode::from(2)
+}
+
+fn run_suite(command: &mut Command, name: &'static str) -> Result<SuiteReport, Box<dyn Error>> {
+    match name {
+        "registered" => run(command, name, registered_queries()?),
+        "documented" => run(command, name, documented_examples()?),
+        "apache" => run(command, name, apache_queries()?),
+        _ => Err("unknown suite".into()),
+    }
 }
 
 #[cfg(test)]
