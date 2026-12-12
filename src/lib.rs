@@ -24,7 +24,9 @@ pub use inputs::InputMode;
 pub use report::{Failure, FailureKind, Report, Summary};
 pub use run_report::{REPORT_VERSION, RunReport, SetupFailure, SuiteReport, suite_sha256};
 pub use runner::{Observation, Outcome, ProfiledSuite, Query};
-pub use spark_suite::{ExecutionError, SparkCase, SparkSuite, SqlDiagnostic};
+pub use spark_suite::{
+    ExecutionError, SparkCase, SparkSuite, SqlDiagnostic, leading_sql_condition,
+};
 pub use sql_result::SqlResult;
 
 use std::collections::BTreeMap;

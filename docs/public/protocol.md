@@ -6,8 +6,8 @@ a working example.
 
 With CLI 0.1.0, use the suite-specific [registered and Apache](#registered-and-apache-results)
 or [documented](#documented-results) replies. The shared result format,
-Arrow IPC, streaming and the `input_error`, `engine_error` and `timeout`
-outcomes require a [source build](cli.md#build-from-source).
+Arrow IPC, streaming, SQL condition extraction and the `input_error`,
+`engine_error` and `timeout` outcomes require a [source build](cli.md#build-from-source).
 
 ## Request fields
 
@@ -234,7 +234,7 @@ can report a SQL error, a missing feature or a failure outside the query.
 ```json
 [
   {"id": "try_element_at.sql#1", "ansi": true, "error": "INVALID_INDEX_OF_ZERO"},
-  {"id": "example", "ansi": true, "error": "DIVIDE_BY_ZERO", "types": ["double"]},
+  {"id": "example", "ansi": true, "error": "division by zero", "condition": "DIVIDE_BY_ZERO", "types": ["double"]},
   {"id": "example", "ansi": false, "unsupported": "window functions"},
   {"id": "load", "ansi": true, "input_error": "engine rejected a view"},
   {"id": "crash", "ansi": true, "engine_error": "executor panicked"},
@@ -243,9 +243,16 @@ can report a SQL error, a missing feature or a failure outside the query.
 ]
 ```
 
-Use the Spark condition for a SQL error. Include `types` if a documented
-query resolved its types before it failed. Nine Apache overflow cases
-lack a structured condition. Return the underlying
+For a SQL error, send the Spark code in `error`, or send the original
+message in `error` and the engine's code in `condition`. When you omit
+`condition`, the CLI recognizes a code in square brackets only at the
+start of the message, as in `[DIVIDE_BY_ZERO] division by zero`.
+An explicit `condition` takes precedence. Send it without brackets.
+The report keeps the original message in `sql_diagnostics` whenever
+the CLI extracts or receives a separate code.
+
+Include `types` if a documented query resolved its types before it failed.
+Nine Apache overflow cases lack a structured condition. Return the underlying
 `java.lang.ArithmeticException` even if Spark wraps it in a task failure.
 
 Only `error` can match an expected SQL error. The other [failure

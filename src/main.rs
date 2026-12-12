@@ -22,8 +22,8 @@ use serde_json::json;
 
 use spark_sql_conformance::{
     Case, Expectation, FailureKind, InputMode, Observation, Outcome, Profile, REPORT_VERSION,
-    RunReport, SqlResult, Suite, SuiteReport, apache_queries, documented_examples,
-    registered_queries,
+    RunReport, SqlDiagnostic, SqlResult, Suite, SuiteReport, apache_queries, documented_examples,
+    leading_sql_condition, registered_queries,
 };
 
 enum Executor {
@@ -118,14 +118,22 @@ fn decode_ipc(encoded: String, types: Option<Vec<serde_json::Value>>) -> io::Res
 }
 
 fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
-    observation: Observation<Reply<T>>,
+    observation: wire::Response<Reply<T>>,
+    diagnostics: &mut Vec<SqlDiagnostic>,
 ) -> io::Result<Observation<T>> {
-    let Observation {
+    let wire::Response {
+        condition,
         id,
         ansi,
         window_us,
         outcome,
     } = observation;
+    if condition.is_some() && !matches!(outcome, Outcome::Failure { .. }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "condition requires a SQL error",
+        ));
+    }
     let outcome = match outcome {
         Outcome::Success { result } => match result {
             Reply::Legacy(rows) => Outcome::Success { result: rows },
@@ -152,7 +160,21 @@ fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
                     })
             }
         },
-        Outcome::Failure { error, types } => Outcome::Failure { error, types },
+        Outcome::Failure { error, types } => {
+            let code = condition.or_else(|| leading_sql_condition(&error).map(str::to_owned));
+            let error = if let Some(condition) = code {
+                diagnostics.push(SqlDiagnostic {
+                    id: id.clone(),
+                    ansi,
+                    message: error,
+                    condition: condition.clone(),
+                });
+                condition
+            } else {
+                error
+            };
+            Outcome::Failure { error, types }
+        }
         Outcome::Unsupported { reason } => Outcome::Unsupported { reason },
         Outcome::InputError { reason } => Outcome::InputError { reason },
         Outcome::EngineError { reason } => Outcome::EngineError { reason },
@@ -216,9 +238,10 @@ where
     }
     let request = options.inputs.request(&suite, name)?;
     let mut command = executor.command(&suite.spark_version);
+    let mut diagnostics = Vec::new();
     let (observations, window) = if let Some(limit) = options.stream_timeout {
         let start = SystemTime::now();
-        let observations = stream::run(&mut command, request, limit)?;
+        let observations = stream::run(&mut command, request, limit, &mut diagnostics)?;
         (observations, start..=SystemTime::now())
     } else {
         let input = serde_json::to_vec(&request)?;
@@ -226,7 +249,7 @@ where
         let batch = batch(command, input)?;
         let observations = wire::batch(&batch.output)?
             .into_iter()
-            .map(normalize)
+            .map(|obs| normalize(obs, &mut diagnostics))
             .collect::<io::Result<Vec<_>>>()?;
         (observations, batch.window)
     };
@@ -235,14 +258,16 @@ where
     } else {
         SuiteReport::check_summary
     };
-    Ok(Some(check(
+    let mut report = check(
         name,
         suite,
         options.profile,
         options.inputs,
         &observations,
         window,
-    )?))
+    )?;
+    report.sql_diagnostics = diagnostics;
+    Ok(Some(report))
 }
 
 const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use spark_sql_conformance::{Observation, Outcome, SqlResult};
+use spark_sql_conformance::{Observation, Outcome, SqlDiagnostic, SqlResult};
 
 const POLL: Duration = Duration::from_millis(5);
 
@@ -285,6 +285,7 @@ fn decode<T: DeserializeOwned + TryFrom<SqlResult, Error = io::Error>>(
     started: SystemTime,
     cases: &[Value],
     results: &mut Vec<Observation<T>>,
+    diagnostics: &mut Vec<SqlDiagnostic>,
 ) -> io::Result<()> {
     for (i, line) in lines.into_iter().enumerate() {
         let case = &cases[i];
@@ -306,7 +307,7 @@ fn decode<T: DeserializeOwned + TryFrom<SqlResult, Error = io::Error>>(
         }
         // An unsupported reply format must cancel the worker before any
         // restart. Recoverable conversion errors remain individual results.
-        results.push(super::normalize(obs)?);
+        results.push(super::normalize(obs, diagnostics)?);
     }
     Ok(())
 }
@@ -315,6 +316,7 @@ pub(super) fn run<T: DeserializeOwned + TryFrom<SqlResult, Error = io::Error>>(
     command: &mut Command,
     mut request: Value,
     limit: Duration,
+    diagnostics: &mut Vec<SqlDiagnostic>,
 ) -> io::Result<Vec<Observation<T>>> {
     let mut results = Vec::new();
     loop {
@@ -328,7 +330,7 @@ pub(super) fn run<T: DeserializeOwned + TryFrom<SqlResult, Error = io::Error>>(
         let status = thread::scope(|scope| {
             let (send, lines) = mpsc::channel();
             let watcher = scope.spawn(|| monitor(worker, count, send, &cancelled));
-            if let Err(error) = decode(lines, started, cases, &mut results) {
+            if let Err(error) = decode(lines, started, cases, &mut results, diagnostics) {
                 cancelled.store(true, Ordering::Relaxed);
                 return Err(error);
             }
@@ -395,7 +397,7 @@ mod tests {
             .unwrap();
             drop(tx);
             let mut results = Vec::new();
-            let check = decode::<QueryResult>(rx, at(10), &[case], &mut results);
+            let check = decode::<QueryResult>(rx, at(10), &[case], &mut results, &mut vec![]);
             assert_eq!(check.is_ok(), valid, "{window:?}");
             assert_eq!(results.len(), usize::from(valid));
         }

@@ -93,22 +93,23 @@ pub enum ExecutionError {
     Runner(String),
 }
 
+/// Return the Spark condition at the start of a SQL error message.
+/// Ignore bracketed text elsewhere, including SQL quoted in a diagnostic.
+pub fn leading_sql_condition(message: &str) -> Option<&str> {
+    let (code, _) = message.strip_prefix('[')?.split_once(']')?;
+    (!code.is_empty()
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.')))
+    .then_some(code)
+}
+
 impl ExecutionError {
     /// Report an engine error exactly as returned. A leading Spark
     /// condition in square brackets is recognized automatically.
     pub fn sql(error: impl Display) -> Self {
         let message = error.to_string();
-        let condition = message
-            .strip_prefix('[')
-            .and_then(|s| s.split_once(']'))
-            .map(|(code, _)| code)
-            .filter(|s| {
-                !s.is_empty()
-                    && s.bytes().all(|b| {
-                        b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.')
-                    })
-            })
-            .map(str::to_owned);
+        let condition = leading_sql_condition(&message).map(str::to_owned);
         Self::Sql {
             message,
             condition,

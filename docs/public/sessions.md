@@ -72,8 +72,10 @@ that share those inputs. All blocked cases count as failures. Read
 `case.finish_query()` after collecting rows to exclude conversion time.
 
 Only `ExecutionError::sql` and `ExecutionError::condition` can match a
-Spark error. Use `condition("DIVIDE_BY_ZERO", error)` when the engine
-exposes a structured equivalent. The report keeps the original message.
+Spark error. If the engine provides a code, use
+`ExecutionError::condition("DIVIDE_BY_ZERO", error)`. Otherwise,
+`ExecutionError::sql(error)` recognizes a leading code such as
+`[DIVIDE_BY_ZERO]`. The report keeps the original message.
 Pass planned Spark types with `with_types` for documented queries that
 failed after planning.
 

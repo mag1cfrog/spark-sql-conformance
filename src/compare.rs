@@ -229,7 +229,7 @@ fn compare<T>(
         Failure {
             error: other,
             types: ts,
-        } if error == other => {
+        } if error == other || crate::leading_sql_condition(other) == Some(error.as_str()) => {
             return match error_types {
                 ErrorTypes::IfRecorded if types.is_empty() => None,
                 _ => columns(types, ts),
