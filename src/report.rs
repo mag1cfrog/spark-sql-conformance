@@ -1,13 +1,15 @@
 //! Results shared by in-process executors and the command line.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
-use serde::{Serialize, Serializer};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{Case, Expectation, Outcome};
 
 /// Each failed case contributes to exactly one category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureKind {
     ValueMismatch,
@@ -21,7 +23,7 @@ pub enum FailureKind {
     RunnerError,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Failure {
     pub id: String,
     pub ansi: bool,
@@ -40,7 +42,7 @@ impl fmt::Display for Failure {
 }
 
 /// Counts include every selected case, including unsupported queries.
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Summary {
     pub total: usize,
     pub passed: usize,
@@ -54,6 +56,18 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// Verify stored counts against the reports that produced them. Allow
+    /// for rounding of a percentage during a JSON round trip.
+    pub fn matches_reports<'a>(&self, reports: impl IntoIterator<Item = &'a Report>) -> bool {
+        let mut counts = Self::from_reports(reports);
+        if let (Some(a), Some(b)) = (self.compatibility_percent, counts.compatibility_percent)
+            && (a - b).abs() <= 1e-12
+        {
+            counts.compatibility_percent = Some(a);
+        }
+        *self == counts
+    }
+
     /// Combine suites by counting cases, regardless of suite size.
     pub fn from_reports<'a>(reports: impl IntoIterator<Item = &'a Report>) -> Self {
         let mut counts = Self::default();
@@ -83,6 +97,35 @@ impl Summary {
 pub struct Report {
     total: usize,
     failures: Vec<Failure>,
+}
+
+impl<'de> Deserialize<'de> for Report {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct View {
+            summary: Summary,
+            failures: Vec<Failure>,
+        }
+        let View { summary, failures } = View::deserialize(deserializer)?;
+        let total = summary.total;
+        if failures.len() > total {
+            return Err(D::Error::custom("more failures than cases"));
+        }
+        let mut keys = BTreeSet::new();
+        for f in &failures {
+            if !keys.insert((&f.id, f.ansi)) {
+                return Err(D::Error::custom(format!(
+                    "duplicate failure for {} ANSI={}",
+                    f.id, f.ansi
+                )));
+            }
+        }
+        let report = Self { total, failures };
+        if !summary.matches_reports([&report]) {
+            return Err(D::Error::custom("summary does not match failures"));
+        }
+        Ok(report)
+    }
 }
 
 impl Serialize for Report {

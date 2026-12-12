@@ -220,3 +220,31 @@ fn distinguishes_missing_timing_from_a_stale_value() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn stored_reports_must_be_internally_consistent() -> TestResult {
+    let mut suite = registered_queries()?;
+    suite.cases.truncate(3);
+    let report = suite.run(|_| {
+        Ok::<_, &'static str>(Outcome::Unsupported {
+            reason: "unavailable".into(),
+        })
+    })?;
+    let saved = serde_json::to_value(&report)?;
+    let decoded: spark_sql_conformance::Report = serde_json::from_value(saved.clone())?;
+    assert_eq!(decoded, report);
+    for (field, value) in [
+        ("passed", json!(1)),
+        ("total", json!(2)),
+        ("unsupported", json!(2)),
+        ("compatibility_percent", json!(1.0)),
+    ] {
+        let mut bad = saved.clone();
+        bad["summary"][field] = value;
+        assert!(serde_json::from_value::<spark_sql_conformance::Report>(bad).is_err());
+    }
+    let mut duplicate = saved;
+    duplicate["failures"][1] = duplicate["failures"][0].clone();
+    assert!(serde_json::from_value::<spark_sql_conformance::Report>(duplicate).is_err());
+    Ok(())
+}
