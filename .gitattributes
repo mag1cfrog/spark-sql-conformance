@@ -1,0 +1,2 @@
+# Fixture hashes and Rust include_str! inputs must be stable on Windows.
+* text=auto eol=lf

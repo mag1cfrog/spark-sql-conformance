@@ -1,0 +1,39 @@
+name: Rust toolchain and CI caches
+description: Use the same compiler, build settings and cache keys in every job.
+inputs:
+  warm:
+    description: Allow cache writes from the main branch cache warmer
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Configure Cargo and sccache
+      id: cache
+      shell: bash
+      env:
+        CAN_WRITE: ${{ inputs.warm == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      run: |
+        echo "write=$CAN_WRITE" >> "$GITHUB_OUTPUT"
+        {
+          echo "RUSTUP_HOME=$RUNNER_TEMP/rustup"
+          echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+          echo "CARGO_INCREMENTAL=0"
+          echo "RUSTC_WRAPPER=sccache"
+          echo "SCCACHE_GHA_ENABLED=true"
+          if [[ "$CAN_WRITE" == true ]]; then
+            echo "SCCACHE_GHA_RW_MODE=READ_WRITE"
+          else
+            echo "SCCACHE_GHA_RW_MODE=READ_ONLY"
+          fi
+        } >> "$GITHUB_ENV"
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: 1.98.1
+        components: clippy,rustfmt
+    - uses: mozilla-actions/sccache-action@v0.0.11
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: conformance-v1-${{ runner.os }}-${{ runner.arch }}
+        cache-targets: true
+        cache-bin: false
+        save-if: ${{ steps.cache.outputs.write == 'true' }}
