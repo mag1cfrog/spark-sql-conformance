@@ -4,6 +4,11 @@ By default each process reads one JSON object and writes one array of observatio
 See [the complete request and reply](adapters.md#follow-one-request) for
 a working example.
 
+With CLI 0.1.0, use the suite-specific [registered and Apache](#registered-and-apache-results)
+or [documented](#documented-results) replies. The shared result format,
+Arrow IPC, streaming and the `input_error`, `engine_error` and `timeout`
+outcomes require a [source build](cli.md#build-from-source).
+
 ## Request fields
 
 | Field | Meaning |
@@ -34,7 +39,7 @@ Following this rule also lets you run a single case in isolation.
 ## Arrow inputs
 
 If your engine can load Arrow tables but fails on a view's setup SQL,
-build the CLI with `cargo install --locked --features arrow spark-sql-conformance`.
+build the CLI from the repository root with `cargo install --locked --path . --features arrow`.
 Run `spark-sql-conformance run --inputs arrow -- ./my-engine`.
 
 The request includes `"input_mode": "arrow"`, an empty `tables` object

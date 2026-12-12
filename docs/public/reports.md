@@ -32,7 +32,7 @@ The `--format json` option writes one object to stdout.
 | --- | --- |
 | `report_version` | Version of the JSON report format |
 | `profile` | Selected comparison profile |
-| `input_mode` | `sql` if the engine builds the views, `arrow` if it loads [tables prepared by Spark](protocol.md#arrow-inputs) |
+| `input_mode` | `sql` if the engine builds the views, `arrow` if it loads [tables prepared by Spark](protocol.md#arrow-inputs). Treat a missing field in 0.1.0 reports as `sql`. |
 | `summary` | Pass count, total, percentage and failures by kind |
 | `coverage` | Separate passed and total counts for `expected_rows` and `expected_sql_error` |
 | `row_comparison` | Scores for successful Spark queries using the same engine replies |
@@ -61,8 +61,15 @@ query order and gives `id`, `ansi`, `kind` and `reason`.
 | `runner_error` | A missing reply, a broken adapter or a result conversion failure |
 
 Every selected case stays in the denominator. Check runner errors before
-comparing engines. The JSON summary omits `input_error`, `engine_error`
-and `timeout` when their counts are zero.
+comparing engines. The [source build](cli.md#build-from-source) adds
+`input_error`, `engine_error` and `timeout`. The JSON summary omits these
+fields when their counts are zero. CLI 0.1.0 cannot distinguish these
+failures from other adapter problems.
+
+When updating a Rust adapter from 0.1.0, handle `InputError`, `EngineError`
+and `Timeout` in exhaustive matches on `Outcome` and `FailureKind`.
+If you construct `Summary` directly, initialize the three new counters
+or use `..Summary::default()` for zero counts.
 
 ## Exit codes
 

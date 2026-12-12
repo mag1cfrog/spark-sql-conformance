@@ -11,6 +11,19 @@ use spark_sql_conformance::{
 type TestResult = Result<(), Box<dyn Error>>;
 
 #[test]
+fn failure_kinds_keep_their_0_1_discriminants() {
+    use FailureKind::*;
+    let original = [
+        ValueMismatch,
+        TypeMismatch,
+        ErrorMismatch,
+        Unsupported,
+        RunnerError,
+    ];
+    assert_eq!(original.map(|kind| kind as usize), [0, 1, 2, 3, 4]);
+}
+
+#[test]
 fn mixed_batch_counts_every_case_once_in_suite_order() -> TestResult {
     let mut suite = registered_queries()?;
     suite.cases.truncate(8);

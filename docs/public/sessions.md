@@ -7,11 +7,21 @@ and Arrow](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
 The [user guide](https://mag1cfrog.github.io/spark-sql-conformance/)
 covers the CLI and [test suites](https://mag1cfrog.github.io/spark-sql-conformance/suites/).
 
-```sh
-cargo add --dev spark-sql-conformance serde_json
-```
+If you use [0.1.0 from crates.io](https://docs.rs/spark-sql-conformance/0.1.0/),
+start with [the registered queries](#run-the-registered-queries).
+That release provides a separate callback for each collection.
 
 ## Run all three collections
+
+To try `SparkSuite` from source, add the local checkout to your engine's
+test dependencies. These commands assume you cloned
+[spark-sql-conformance](https://github.com/mag1cfrog/spark-sql-conformance)
+next to your engine.
+
+```sh
+cargo add --dev --path ../spark-sql-conformance
+cargo add --dev serde_json
+```
 
 `SparkSuite::all()` sends each query to the same callback. This example
 checks the rows and types of queries that Spark ran successfully.
@@ -22,7 +32,7 @@ use spark_sql_conformance::{ExecutionError, Profile, SparkSuite, SqlResult, View
 use std::io;
 
 trait Session {
-    async fn reset(&mut self, ansi: bool, timezone: &str, tables: &[View]) -> io::Result<()>;
+    async fn reset(&mut self, ansi: bool, timezone: &str, tables: &[View]) -> Result<(), ExecutionError>;
     async fn query(&mut self, sql: &str) -> Result<SqlResult, String>;
 }
 
@@ -31,8 +41,7 @@ async fn check(session: &mut impl Session) -> io::Result<()> {
         .with_profile(Profile::Data)
         .run_async(async |case| {
             if case.reset_session() {
-                session.reset(case.ansi(), case.timezone(), case.tables())
-                    .await.map_err(ExecutionError::input)?;
+                session.reset(case.ansi(), case.timezone(), case.tables()).await?;
             }
             session.query(case.sql()).await.map_err(ExecutionError::sql)
         }).await?;
@@ -101,6 +110,13 @@ Use the default `sql` mode to include view creation in the test.
 
 ## Run the registered queries
 
+For version 0.1.0, add the published crate and the JSON serializer.
+Skip this step if you already added the local checkout.
+
+```sh
+cargo add --dev spark-sql-conformance@0.1.0 serde_json
+```
+
 This helper takes a mutable reference to your UTC session. Implement
 `Engine` for your session type and call `check(&mut session)?` from a
 test. In `execute`, apply `query.ansi` before running `query.sql`.
@@ -168,10 +184,12 @@ produced a report.
 
 ## Compare Arrow batches
 
-Enable the optional `arrow` feature.
+With version 0.1.0 and Arrow 58, follow the
+[single-query example](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
+For IPC across Arrow versions, enable `arrow` on the local checkout.
 
 ```sh
-cargo add --dev spark-sql-conformance --features arrow
+cargo add --dev --path ../spark-sql-conformance --features arrow
 ```
 
 Use `arrow_result!(arrow_ipc, schema, &batches)?.into_outcome()` inside

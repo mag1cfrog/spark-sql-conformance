@@ -19,14 +19,14 @@ pub enum FailureKind {
     ErrorMismatch,
     /// The executor explicitly reported an unsupported feature.
     Unsupported,
+    /// A missing observation or a problem running this case.
+    RunnerError,
     /// The engine rejected an input view or Arrow table.
     InputError,
     /// The engine crashed or failed outside normal SQL error handling.
     EngineError,
     /// The query exceeded its execution budget.
     Timeout,
-    /// A missing observation or a problem running this case.
-    RunnerError,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]

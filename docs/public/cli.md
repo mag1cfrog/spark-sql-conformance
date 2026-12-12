@@ -5,13 +5,16 @@ spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
 spark-sql-conformance reference [OPTIONS]
 ```
 
-`run` starts your [adapter](adapters.md) once per selected suite.
+By default `run` starts your [adapter](adapters.md) once per selected suite.
 Everything after `--` goes to that process. `reference` uses the bundled
 PySpark adapter and takes no external program. Both commands default to
 all suites and the full profile. The shorthand without `run` defaults
 to the registered suite.
 
 ## Options
+
+The CLI in 0.1.0 supports the default SQL inputs and batch replies.
+For `--inputs` and `--stream-timeout-ms`, [build from source](#build-from-source).
 
 | Option | Effect |
 | --- | --- |
@@ -51,6 +54,13 @@ spark-sql-conformance reference --format json > reference.json
 
 ## Build from source
 
-From the repository root, run `cargo install --locked --path .` to
-install the local checkout. Use `cargo run --locked --` in place of
-`spark-sql-conformance` to try a command without installing it.
+From the [repository](https://github.com/mag1cfrog/spark-sql-conformance)
+root, check the available flags without replacing your installed CLI.
+
+```sh
+cargo run --locked --features arrow -- --help
+```
+
+Use `cargo run --locked --features arrow --` in place of
+`spark-sql-conformance` for other commands. To install this build, run
+`cargo install --locked --path . --features arrow`.
