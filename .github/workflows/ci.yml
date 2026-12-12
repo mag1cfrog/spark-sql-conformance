@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Rust and CLI / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-2022]
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets --all-features --no-deps -- -D warnings
+      - run: cargo test --locked --no-default-features
+      - run: cargo test --locked --all-features
+      - run: python -B -m unittest discover -s fixtures
+      - run: python -B tests/test_cli.py
+      - name: Verify the published crate builds on its own
+        if: runner.os == 'Linux'
+        run: cargo package --locked --all-features
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      spark: ${{ github.event_name != 'pull_request' || steps.paths.outputs.spark == 'true' }}
+    steps:
+      - uses: dorny/paths-filter@v4
+        if: github.event_name == 'pull_request'
+        id: paths
+        with:
+          filters: |
+            spark:
+              - 'src/**'
+              - 'fixtures/**'
+              - 'adapters/**'
+              - 'tests/**'
+              - 'Cargo.*'
+              - '.cargo/**'
+              - '.github/**'
+              - '.gitattributes'
+
+  reference:
+    name: Spark 4.2.0 reference
+    needs: changes
+    if: needs.changes.outputs.spark == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TZ: UTC
+      SPARK_LOCAL_IP: 127.0.0.1
+      UV_PYTHON: '3.12'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - name: Fetch Spark v4.2.0 SQL tests
+        uses: actions/checkout@v5
+        with:
+          repository: apache/spark
+          ref: 32f7299601108917fb01920a54e084595b7b3bf8
+          sparse-checkout: sql/core/src/test/resources/sql-tests
+          path: target/spark
+          persist-credentials: false
+      - name: Check the inventory and every imported golden answer
+        run: |
+          sql_tests=target/spark/sql/core/src/test/resources/sql-tests
+          python3 -B fixtures/apache_inventory.py --check "$sql_tests" --require-complete
+          python3 -B fixtures/import_apache.py "$sql_tests" --check
+      - name: Check all suites with PySpark
+        run: cargo run --locked -- reference --profile full
+
+  required:
+    name: CI passed
+    if: always()
+    needs: [changes, test, reference]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all applicable jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          TEST: ${{ needs.test.result }}
+          SPARK: ${{ needs.changes.outputs.spark }}
+          REFERENCE: ${{ needs.reference.result }}
+        run: |
+          test "$CHANGES" = success
+          test "$TEST" = success
+          if [[ "$SPARK" == true ]]; then
+            test "$REFERENCE" = success
+          else
+            test "$REFERENCE" = skipped
+          fi
