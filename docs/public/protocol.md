@@ -260,6 +260,10 @@ kinds](reports.md#failure-kinds) always count as failures.
 
 ## Stream results
 
+The CLI sets `SPARK_SQL_CONFORMANCE_STREAM` to `1` for streaming and
+`0` for batch output. The [Python helper](adapters.md#use-the-python-helper)
+reads this variable for you.
+
 Use `run --stream-timeout-ms 30000 -- ./my-engine` if a query can hang or
 crash the process. The adapter still reads a single request. After reading
 it and initializing the engine, write one line containing `{"ready":true}`.

@@ -238,6 +238,12 @@ where
     }
     let request = options.inputs.request(&suite, name)?;
     let mut command = executor.command(&suite.spark_version);
+    let stream = if options.stream_timeout.is_some() {
+        "1"
+    } else {
+        "0"
+    };
+    command.env("SPARK_SQL_CONFORMANCE_STREAM", stream);
     let mut diagnostics = Vec::new();
     let (observations, window) = if let Some(limit) = options.stream_timeout {
         let start = SystemTime::now();
@@ -272,6 +278,7 @@ where
 
 const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
        spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
+       spark-sql-conformance python-helper > spark_sql_conformance.py
        spark-sql-conformance [OPTIONS] PROGRAM [ARGS...]
 
   --suite registered|documented|apache|all    Both commands default to all
@@ -291,6 +298,19 @@ fn main() -> ExitCode {
     if args.next_if(|a| a == "--version" || a == "-V").is_some() {
         println!("spark-sql-conformance {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if args.next_if(|arg| arg == "python-helper").is_some() {
+        if args.next().is_some() {
+            return usage_error("python-helper takes no arguments");
+        }
+        let source = include_bytes!("../adapters/spark_sql_conformance.py");
+        return match io::stdout().write_all(source) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("could not write Python helper: {error}");
+                ExitCode::from(2)
+            }
+        };
     }
     let reference = args.next_if(|a| a == "reference").is_some();
     let run_all = reference || args.next_if(|a| a == "run").is_some();

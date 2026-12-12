@@ -39,7 +39,7 @@ jobs:
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked --all-features
       - run: python -B -m unittest discover -s fixtures
-      - run: python -B tests/test_cli.py
+      - run: python -B -m unittest discover -s tests
       - name: Verify the published crate builds on its own
         if: runner.os == 'Linux'
         run: cargo package --locked --all-features
@@ -106,6 +106,8 @@ jobs:
           python3 -B fixtures/import_apache.py "$sql_tests" --check
       - name: Rebuild the Arrow input tables with PySpark
         run: uv run --script fixtures/capture_arrow_inputs.py --check
+      - name: Verify the exported Python helper with Arrow
+        run: uv run --no-project --python 3.12 --with pyarrow==26.0.1 python -B tests/test_python_helper.py
       - name: Check all suites with PySpark
         run: cargo run --locked -- reference --profile full
 
