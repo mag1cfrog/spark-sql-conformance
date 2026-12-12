@@ -142,7 +142,10 @@ SQL. The `registered` request omits `suite` and provides two tables. The
 
 - For `registered` and `apache`, return column names and Spark type names
   in order. Keep row order. Encode non-null cells as text, including decimal
-  scale and lowercase booleans. Use JSON `null` for SQL NULL.
+  scale and lowercase booleans. Encode binary data as base64 and dates as
+  `YYYY-MM-DD`. Use UTC for timestamps, with a space between date and time
+  and six fractional digits when microseconds are nonzero. Use JSON `null`
+  for SQL NULL.
 - For `documented`, return Spark JSON types in column order. The checker
   compares rows without regard to order and counts duplicates. Keep
   integers and booleans as JSON values. Encode decimals as strings, floats

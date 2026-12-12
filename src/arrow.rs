@@ -24,9 +24,9 @@ use crate::{Column, Outcome, QueryResult, TypedRows};
 /// Supplying the schema preserves the columns even if the engine emits no batches.
 ///
 /// Both formats accept nulls, booleans, signed integers, floats, UTF-8 strings,
-/// Spark decimals with nonnegative scale, dates and microsecond timestamps.
-/// Dictionary columns use the value type. [TypedRows] also accepts binary
-/// data, calendar intervals and nested lists, structs and maps. It preserves
+/// binary data, Spark decimals with nonnegative scale, dates and microsecond
+/// timestamps. Dictionary columns use the value type. [TypedRows] also
+/// accepts calendar intervals and nested lists, structs and maps. It preserves
 /// struct field names, Spark metadata and child nullability even if every
 /// row is null. Enable `arrow-variant` for Spark VARIANT buffers.
 /// Timestamps with a time zone represent UTC instants. Use a UTC session.
@@ -184,6 +184,7 @@ fn spark_type_name(ty: &DataType) -> Result<String, ArrowError> {
         Float32 => "float",
         Float64 => "double",
         Utf8 | LargeUtf8 | Utf8View => "string",
+        Binary | LargeBinary | BinaryView => "binary",
         Dictionary(_, value) => return spark_type_name(value),
         Decimal32(p, s) | Decimal64(p, s) | Decimal128(p, s) | Decimal256(p, s)
             if (1..=38).contains(p) && (0..=(*p as i8)).contains(s) =>
@@ -202,7 +203,6 @@ fn spark_json_type(ty: &DataType, hint: Option<&Value>) -> Result<Value, ArrowEr
     use DataType::*;
     match ty {
         Dictionary(_, value) => spark_json_type(value, hint),
-        Binary | LargeBinary | BinaryView => Ok("binary".into()),
         List(item)
         | LargeList(item)
         | ListView(item)

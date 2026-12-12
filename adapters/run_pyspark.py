@@ -17,6 +17,7 @@ import pyspark
 from pyspark.errors import PySparkException
 from pyspark.logger import PySparkLogger
 from pyspark.sql import SparkSession
+from pyspark.sql.functions import unix_micros
 from pyspark.sql.types import ArrayType, BinaryType, MapType, StructType
 
 
@@ -70,7 +71,27 @@ def typed_rows(frame, types):
 def scalar_text(cell):
     if isinstance(cell, bool):
         return "true" if cell else "false"
+    if isinstance(cell, (bytes, bytearray)):
+        return base64.b64encode(cell).decode("ascii")
     return None if cell is None else str(cell)
+
+
+def text_rows(frame, schema):
+    # Python's local fromtimestamp() can overflow at 0001-01-01 even in UTC.
+    # Keep the original schema and collect UTC instants as signed microseconds.
+    timestamps = [i for i, column in enumerate(schema) if column["type"] == "timestamp"]
+    if timestamps:
+        names = [f"c{i}" for i in range(len(schema))]
+        frame = frame.toDF(*names).select(
+            *(unix_micros(name) if i in timestamps else name for i, name in enumerate(names))
+        )
+    epoch = datetime.datetime(1970, 1, 1)
+    for row in frame.collect():
+        cells = list(row)
+        for i in timestamps:
+            if cells[i] is not None:
+                cells[i] = epoch + datetime.timedelta(microseconds=cells[i])
+        yield [scalar_text(cell) for cell in cells]
 
 
 def evaluate(spark, sql, documented):
@@ -91,7 +112,7 @@ def evaluate(spark, sql, documented):
             {"name": field.name, "type": field.dataType.jsonValue()}
             for field in frame.schema
         ]
-        rows = [[scalar_text(cell) for cell in row] for row in frame.collect()]
+        rows = list(text_rows(frame, schema))
         return {"result": {"schema": schema, "rows": rows}}
     except PySparkException as exc:
         failure = {"error": exc.getCondition() or str(exc)}

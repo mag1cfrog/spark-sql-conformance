@@ -113,6 +113,28 @@ fn text_numbers_follow_the_pyspark_capture() -> TestResult {
 }
 
 #[test]
+fn text_cells_keep_binary_bytes_and_the_first_utc_year() -> TestResult {
+    let binary = BinaryArray::from(vec![Some(b"1".as_slice()), Some(&[0, 255]), None]);
+    let times =
+        TimestampMicrosecondArray::from(vec![Some(-62_135_596_800_000_000), Some(-1), None])
+            .with_timezone("UTC");
+    let batch =
+        RecordBatch::try_from_iter([("b", Arc::new(binary) as ArrayRef), ("ts", Arc::new(times))])?;
+    let result = QueryResult::from_arrow(&batch.schema(), &[batch])?;
+    assert_eq!(result.schema[0].data_type, "binary");
+    assert_eq!(result.schema[1].data_type, "timestamp");
+    assert_eq!(
+        json!(result.rows),
+        json!([
+            ["MQ==", "0001-01-01 00:00:00"],
+            ["AP8=", "1969-12-31 23:59:59.999999"],
+            [null, null]
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn typed_cells_keep_exact_float_values_and_utc_microseconds() -> TestResult {
     let batch = RecordBatch::try_from_iter([
         (
