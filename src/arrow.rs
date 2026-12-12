@@ -1,16 +1,17 @@
 //! Convert small, collected Arrow query results using the suite's result format.
 
+mod temporal;
+
 use arrow_array::cast::AsArray;
-use arrow_array::temporal_conversions::{
-    date32_to_datetime, time64ns_to_time, timestamp_us_to_datetime,
-};
+use arrow_array::temporal_conversions::{date32_to_datetime, timestamp_us_to_datetime};
 use arrow_array::types::{
     Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType,
     DurationMicrosecondType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type,
-    Time64NanosecondType, TimestampMicrosecondType,
+    IntervalMonthDayNanoType, IntervalYearMonthType, Time64MicrosecondType, Time64NanosecondType,
+    TimestampMicrosecondType,
 };
 use arrow_array::{Array, ArrayRef, RecordBatch, downcast_dictionary_array};
-use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
+use arrow_schema::{ArrowError, DataType, Field, IntervalUnit, Schema, TimeUnit};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -23,7 +24,7 @@ use crate::{Column, Outcome, QueryResult, TypedRows};
 /// Both formats accept nulls, booleans, signed integers, floats, UTF-8 strings,
 /// Spark decimals with nonnegative scale, dates and microsecond timestamps.
 /// Dictionary columns use the value type. [TypedRows] also accepts binary
-/// data and nested lists, structs and maps. It preserves struct field names,
+/// data, calendar intervals and nested lists, structs and maps. It preserves struct field names,
 /// Spark metadata and child nullability even if every row is null.
 /// Timestamps with a time zone represent UTC instants. Use a UTC session.
 /// Unsupported types return an error even for an empty result.
@@ -124,8 +125,8 @@ impl TypedRows {
     /// Supply one Spark JSON type per output column, in order, from the engine
     /// that ran the query. Never supply the reference answer's types.
     ///
-    /// This identifies the fields of day-time intervals stored as microsecond
-    /// durations and the precision of TIME stored as nanoseconds. All types
+    /// This identifies the fields of year-month and day-time intervals and
+    /// the precision of TIME stored as microseconds or nanoseconds. All types
     /// inferable from Arrow must agree, including nested names and nullability.
     pub fn from_arrow_with_types(
         schema: &Schema,
@@ -248,14 +249,21 @@ fn spark_json_type(ty: &DataType, hint: Option<&Value>) -> Result<Value, ArrowEr
                 "valueContainsNull": value.is_nullable(),
             }))
         }
-        Duration(TimeUnit::Microsecond) | Time64(TimeUnit::Nanosecond) => {
+        Interval(IntervalUnit::MonthDayNano) => Ok("interval".into()),
+        Interval(IntervalUnit::YearMonth)
+        | Duration(TimeUnit::Microsecond)
+        | Time64(TimeUnit::Nanosecond | TimeUnit::Microsecond) => {
             let Some(logical) = hint else {
                 return Err(ArrowError::NotYetImplemented(format!(
                     "{ty} requires the engine's logical type via from_arrow_with_types"
                 )));
             };
             let valid = match ty {
-                Duration(_) => interval_tick(logical).is_some(),
+                Interval(_) => matches!(
+                    logical.as_str(),
+                    Some("interval year" | "interval year to month" | "interval month")
+                ),
+                Duration(_) => temporal::interval_tick(logical).is_some(),
                 _ => time_precision(logical).is_some(),
             };
             if !valid {
@@ -285,21 +293,6 @@ fn struct_field(field: &Field, hint: Option<&Value>) -> Result<Value, ArrowError
         "type": spark_json_type(field.data_type(), hint)?,
         "metadata": metadata,
     }))
-}
-
-// The last interval field determines the smallest representable step in microseconds.
-fn interval_tick(ty: &Value) -> Option<i64> {
-    const MINUTE: i64 = 60_000_000;
-    match ty.as_str()? {
-        "interval day" => Some(24 * 60 * MINUTE),
-        "interval hour" | "interval day to hour" => Some(60 * MINUTE),
-        "interval minute" | "interval hour to minute" | "interval day to minute" => Some(MINUTE),
-        "interval second"
-        | "interval minute to second"
-        | "interval hour to second"
-        | "interval day to second" => Some(1),
-        _ => None,
-    }
 }
 
 fn unsupported(ty: &DataType) -> ArrowError {
@@ -420,29 +413,31 @@ fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value,
         }
         Duration(TimeUnit::Microsecond) => {
             let micros = array.as_primitive::<DurationMicrosecondType>().value(row);
-            if !interval_tick(ty).is_some_and(|tick| micros % tick == 0) {
+            if !temporal::interval_tick(ty).is_some_and(|tick| micros % tick == 0) {
                 return Err(ArrowError::CastError(format!(
                     "{micros} microseconds cannot represent {ty}"
                 )));
             }
             micros.into()
         }
+        Interval(IntervalUnit::YearMonth) => {
+            return temporal::year_month(
+                array.as_primitive::<IntervalYearMonthType>().value(row),
+                ty,
+            );
+        }
+        Interval(IntervalUnit::MonthDayNano) => {
+            return temporal::calendar(array.as_primitive::<IntervalMonthDayNanoType>().value(row));
+        }
+        Time64(TimeUnit::Microsecond) => {
+            let us = array.as_primitive::<Time64MicrosecondType>().value(row);
+            let ns = us.checked_mul(1000).ok_or_else(|| {
+                ArrowError::CastError(format!("{us} microseconds cannot represent {ty}"))
+            })?;
+            return temporal::time(ns, ty);
+        }
         Time64(TimeUnit::Nanosecond) => {
-            let ns = array.as_primitive::<Time64NanosecondType>().value(row);
-            let time = time64ns_to_time(ns)
-                .filter(|_| {
-                    (0..86_400_000_000_000).contains(&ns)
-                        && time_precision(ty).is_some_and(|p| ns % 10_i64.pow(9 - p) == 0)
-                })
-                .ok_or_else(|| {
-                    ArrowError::CastError(format!("{ns} nanoseconds cannot represent {ty}"))
-                })?;
-            let pattern = if ns % 1_000_000_000 == 0 {
-                "%H:%M:%S"
-            } else {
-                "%H:%M:%S%.6f"
-            };
-            time.format(pattern).to_string().into()
+            return temporal::time(array.as_primitive::<Time64NanosecondType>().value(row), ty);
         }
         Date32 => date32_to_datetime(array.as_primitive::<Date32Type>().value(row))
             .ok_or_else(|| ArrowError::CastError("date outside supported range".into()))?

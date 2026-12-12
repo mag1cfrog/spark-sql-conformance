@@ -448,3 +448,90 @@ fn time_precision_is_checked_without_truncating_data() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn calendar_intervals_keep_separate_signs_and_elapsed_hours() -> TestResult {
+    use arrow_array::{IntervalMonthDayNanoArray, types::IntervalMonthDayNano as Interval};
+    let convert = |items: Vec<Option<Interval>>| {
+        let a = Arc::new(IntervalMonthDayNanoArray::from(items)) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([("i", a)])?;
+        TypedRows::from_arrow(&batch.schema(), &[batch])
+    };
+    let actual = convert(vec![
+        None,
+        Some(Interval::new(0, 0, 0)),
+        Some(Interval::new(-13, 1, -1000)),
+        Some(Interval::new(1, -2, 259_200_100_100_000)),
+        Some(Interval::new(0, 0, -3_660_250_000_000)),
+    ])?;
+    assert_eq!(actual.types, [json!("interval")]);
+    assert_eq!(
+        json!(actual.rows),
+        json!([
+            [null],
+            ["0 seconds"],
+            ["-1 years -1 months 1 days -0.000001 seconds"],
+            ["1 months -2 days 72 hours 0.1001 seconds"],
+            ["-1 hours -1 minutes -0.25 seconds"]
+        ])
+    );
+    assert!(matches!(
+        convert(vec![Some(Interval::new(0, 0, 1))]),
+        Err(ArrowError::CastError(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn year_month_intervals_preserve_qualifiers_and_reject_fractional_years() -> TestResult {
+    use arrow_array::IntervalYearMonthArray;
+    let convert = |months: i32, ty: &str| {
+        let a = Arc::new(IntervalYearMonthArray::from(vec![months])) as ArrayRef;
+        let b = RecordBatch::try_from_iter([("i", a)])?;
+        assert!(TypedRows::from_arrow(&b.schema(), &[]).is_err());
+        TypedRows::from_arrow_with_types(&b.schema(), &[b], &[json!(ty)])
+    };
+    assert_eq!(
+        convert(-11, "interval month")?.rows[0][0],
+        "INTERVAL '-0-11' YEAR TO MONTH"
+    );
+    assert_eq!(
+        convert(i32::MIN, "interval year to month")?.rows[0][0],
+        "INTERVAL '-178956970-8' YEAR TO MONTH"
+    );
+    let year = convert(12, "interval year")?;
+    let month = convert(12, "interval month")?;
+    assert_eq!(year.rows, month.rows);
+    assert_ne!(year.types, month.types);
+    assert!(matches!(
+        convert(13, "interval year"),
+        Err(ArrowError::CastError(_))
+    ));
+    assert!(matches!(
+        convert(0, "interval day"),
+        Err(ArrowError::SchemaError(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn time64_microseconds_check_precision_and_range_before_conversion() -> TestResult {
+    use arrow_array::Time64MicrosecondArray;
+    let convert = |us, ty: &str| {
+        let a = Arc::new(Time64MicrosecondArray::from(vec![us])) as ArrayRef;
+        let b = RecordBatch::try_from_iter([("t", a)])?;
+        TypedRows::from_arrow_with_types(&b.schema(), &[b], &[json!(ty)])
+    };
+    assert_eq!(convert(1, "time(6)")?.rows[0][0], "00:00:00.000001");
+    assert_eq!(
+        convert(61_100_000, "time(1)")?.rows[0][0],
+        "00:01:01.100000"
+    );
+    for invalid in [-1, 1, 86_400_000_000, i64::MAX, i64::MIN] {
+        assert!(matches!(
+            convert(invalid, "time(3)"),
+            Err(ArrowError::CastError(_))
+        ));
+    }
+    Ok(())
+}
