@@ -1,6 +1,8 @@
 //! Convert small, collected Arrow query results using the suite's result format.
 
 mod temporal;
+#[cfg(feature = "arrow-variant")]
+mod variant;
 
 use arrow_array::cast::AsArray;
 use arrow_array::temporal_conversions::{date32_to_datetime, timestamp_us_to_datetime};
@@ -24,8 +26,9 @@ use crate::{Column, Outcome, QueryResult, TypedRows};
 /// Both formats accept nulls, booleans, signed integers, floats, UTF-8 strings,
 /// Spark decimals with nonnegative scale, dates and microsecond timestamps.
 /// Dictionary columns use the value type. [TypedRows] also accepts binary
-/// data, calendar intervals and nested lists, structs and maps. It preserves struct field names,
-/// Spark metadata and child nullability even if every row is null.
+/// data, calendar intervals and nested lists, structs and maps. It preserves
+/// struct field names, Spark metadata and child nullability even if every
+/// row is null. Enable `arrow-variant` for Spark VARIANT buffers.
 /// Timestamps with a time zone represent UTC instants. Use a UTC session.
 /// Unsupported types return an error even for an empty result.
 pub trait FromArrow: Sized {
@@ -217,7 +220,12 @@ fn spark_json_type(ty: &DataType, hint: Option<&Value>) -> Result<Value, ArrowEr
                         && f.metadata().get("variant").is_some_and(|v| v == "true")
                 })
             {
-                return Err(unsupported(ty));
+                #[cfg(feature = "arrow-variant")]
+                return variant::json_type(fields);
+                #[cfg(not(feature = "arrow-variant"))]
+                return Err(ArrowError::NotYetImplemented(
+                    "enable the arrow-variant feature to decode Spark VARIANT".into(),
+                ));
             }
             let fields = fields
                 .iter()
@@ -392,6 +400,8 @@ fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value,
         ListView(_) => return elements(array.as_list_view::<i32>().value(row), ty),
         LargeListView(_) => return elements(array.as_list_view::<i64>().value(row), ty),
         FixedSizeList(_, _) => return elements(array.as_fixed_size_list().value(row), ty),
+        #[cfg(feature = "arrow-variant")]
+        Struct(_) if ty == "variant" => return variant::value(array.as_struct(), row),
         Struct(_) => Value::Array(
             array
                 .as_struct()

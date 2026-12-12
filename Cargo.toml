@@ -7,16 +7,19 @@ license = "Apache-2.0"
 repository = "https://github.com/mag1cfrog/delta-arrow-reader"
 
 [package.metadata.docs.rs]
-features = ["arrow"]
+all-features = true
 
 [features]
 arrow = ["dep:arrow-array", "dep:arrow-schema", "dep:base64"]
+arrow-variant = ["arrow", "dep:parquet-variant", "dep:parquet-variant-json"]
 
 [dependencies]
 arrow-array = { version = "58.4", optional = true }
 arrow-schema = { version = "58.4", optional = true }
 base64 = { version = "0.22", optional = true }
 chrono = { version = "0.4", default-features = false }
+parquet-variant = { version = "58.4", optional = true }
+parquet-variant-json = { version = "58.4", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

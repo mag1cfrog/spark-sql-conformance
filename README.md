@@ -72,6 +72,11 @@ examples, `Outcome::from_arrow_with_types` accepts the engine's Spark JSON
 types when the Arrow schema alone cannot express them. Supply the types
 from the executed plan. Copying reference types would hide type mismatches.
 
+For Spark VARIANT columns, enable `arrow-variant`. This feature includes
+`arrow` and uses the Apache Parquet Variant decoder for Spark's `value` and
+`metadata` buffers. If you use the JSON protocol, return the decoded JSON
+value directly.
+
 ## Test an engine from another language
 
 Point the CLI at a program that can execute SQL. The CLI starts one process

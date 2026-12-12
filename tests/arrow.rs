@@ -320,6 +320,7 @@ fn invalid_map_keys_and_ambiguous_intervals_fail_even_without_rows() {
     ));
 }
 
+#[cfg(not(feature = "arrow-variant"))]
 #[test]
 fn spark_variant_buffers_are_not_ordinary_structs() {
     let metadata = Field::new("metadata", DataType::Binary, false)
