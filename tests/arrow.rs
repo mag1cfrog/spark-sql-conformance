@@ -3,13 +3,13 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use arrow_array::builder::{Int32Builder, MapBuilder};
+use arrow_array::builder::{DurationMicrosecondBuilder, Int32Builder, ListBuilder, MapBuilder};
 use arrow_array::types::{Int8Type, Int32Type};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
     FixedSizeListArray, Float32Array, Float64Array, Int8Array, Int32Array, Int64Array,
     LargeListArray, LargeListViewArray, ListArray, ListViewArray, NullArray, RecordBatch,
-    StringArray, StringViewArray, StructArray, TimestampMicrosecondArray,
+    StringArray, StringViewArray, StructArray, Time64NanosecondArray, TimestampMicrosecondArray,
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
 use serde_json::json;
@@ -330,4 +330,121 @@ fn spark_variant_buffers_are_not_ordinary_structs() {
         TypedRows::from_arrow(&schema, &[]),
         Err(ArrowError::NotYetImplemented(_))
     ));
+}
+
+#[test]
+fn same_arrow_data_can_have_different_spark_interval_types() -> TestResult {
+    let mut suite = documented_examples()?;
+    suite
+        .cases
+        .retain(|q| q.id == "aggregate.aggregate.approx_percentile/04");
+    let element = Field::new("element", DataType::Duration(TimeUnit::Microsecond), false);
+    let mut list = ListBuilder::new(DurationMicrosecondBuilder::new()).with_field(element);
+    list.values().append_slice(&[1_000_000, 2_000_000]);
+    list.append(true);
+    let batch = RecordBatch::try_from_iter([("a", Arc::new(list.finish()) as ArrayRef)])?;
+    let schema = batch.schema();
+    let batches = [batch];
+    let run = |element_type: &str| {
+        let types = [json!({"type":"array","elementType":element_type,"containsNull":false})];
+        suite.run(|_| Outcome::from_arrow_with_types(&schema, &batches, &types))
+    };
+    assert_eq!(run("interval second")?.passed(), 2);
+    // The same physical values with a different valid qualifier must fail comparison.
+    assert_eq!(run("interval day to second")?.failures().len(), 2);
+    assert!(matches!(
+        run("interval month"),
+        Err(ArrowError::SchemaError(_))
+    ));
+    assert!(matches!(run("long"), Err(ArrowError::SchemaError(_))));
+    Ok(())
+}
+
+#[test]
+fn declared_types_cannot_override_arrow_even_on_empty_results() -> TestResult {
+    let schema = Schema::new(vec![Field::new_struct(
+        "s",
+        vec![Field::new_list(
+            "a",
+            Field::new("element", DataType::Int32, true),
+            false,
+        )],
+        true,
+    )]);
+    let inferred = TypedRows::from_arrow(&schema, &[])?;
+    let convert =
+        |types: &[serde_json::Value]| TypedRows::from_arrow_with_types(&schema, &[], types);
+    assert_eq!(convert(&inferred.types)?, inferred);
+    assert!(matches!(convert(&[]), Err(ArrowError::SchemaError(_))));
+    for (path, value) in [
+        ("/fields/0/name", json!("other")),
+        ("/fields/0/nullable", json!(true)),
+        ("/fields/0/type/elementType", json!("long")),
+        ("/fields/0/type/containsNull", json!(false)),
+    ] {
+        let mut wrong = inferred.types.clone();
+        *wrong[0].pointer_mut(path).ok_or("missing field")? = value;
+        assert!(
+            matches!(convert(&wrong), Err(ArrowError::SchemaError(_))),
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_durations_preserve_signed_microseconds_and_nulls() -> TestResult {
+    let mut map = MapBuilder::new(None, Int32Builder::new(), DurationMicrosecondBuilder::new());
+    map.keys().append_slice(&[1, 2]);
+    map.values().append_value(-1);
+    map.values().append_null();
+    map.append(true)?;
+    let batch = RecordBatch::try_from_iter([("m", Arc::new(map.finish()) as ArrayRef)])?;
+    let schema = batch.schema();
+    let batches = [batch];
+    let convert = |value: &str| {
+        let types =
+            [json!({"type":"map","keyType":"integer","valueType":value,"valueContainsNull":true})];
+        TypedRows::from_arrow_with_types(&schema, &batches, &types)
+    };
+    assert_eq!(
+        json!(convert("interval hour to second")?.rows),
+        json!([[[[1, -1], [2, null]]]])
+    );
+    assert!(matches!(
+        convert("interval minute"),
+        Err(ArrowError::CastError(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn time_precision_is_checked_without_truncating_data() -> TestResult {
+    let convert = |ns: i64, ty: &str| {
+        let time = Time64NanosecondArray::from(vec![ns]);
+        let batch = RecordBatch::try_from_iter([("t", Arc::new(time) as ArrayRef)])?;
+        TypedRows::from_arrow_with_types(&batch.schema(), &[batch], &[json!(ty)])
+    };
+    assert_eq!(convert(0, "time(0)")?.rows[0][0], "00:00:00");
+    assert_eq!(
+        convert(1_120_000_000, "time(2)")?.rows[0][0],
+        "00:00:01.120000"
+    );
+    assert_eq!(
+        convert(86_399_999_999_000, "time(6)")?.rows[0][0],
+        "23:59:59.999999"
+    );
+    for (ns, ty) in [
+        (1, "time(6)"),
+        (1_000_000, "time(2)"),
+        (-1_000, "time(6)"),
+        (86_400_000_000_000, "time(0)"),
+    ] {
+        assert!(matches!(convert(ns, ty), Err(ArrowError::CastError(_))));
+    }
+    assert!(matches!(
+        convert(0, "time(7)"),
+        Err(ArrowError::SchemaError(_))
+    ));
+    Ok(())
 }

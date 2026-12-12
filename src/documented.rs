@@ -111,6 +111,14 @@ fn canonicalize_maps(cell: &mut Value, ty: &Value) {
     }
 }
 
+pub(crate) fn time_precision(ty: &Value) -> Option<u32> {
+    let digits = ty.as_str()?.strip_prefix("time(")?.strip_suffix(')')?;
+    match digits.as_bytes() {
+        [digit @ b'0'..=b'6'] => Some(u32::from(digit - b'0')),
+        _ => None,
+    }
+}
+
 fn clock_matches(ty: &Value, cell: &Value, [start, end]: [u64; 2]) -> bool {
     if start > end {
         return false;
@@ -122,16 +130,7 @@ fn clock_matches(ty: &Value, cell: &Value, [start, end]: [u64; 2]) -> bool {
             .as_u64()
             .is_some_and(|s| (start / SECOND..=end / SECOND).contains(&s));
     }
-    let Some(precision) = ty
-        .as_str()
-        .and_then(|s| {
-            s.strip_prefix("time(")?
-                .strip_suffix(')')?
-                .parse::<u32>()
-                .ok()
-        })
-        .filter(|p| *p <= 6)
-    else {
+    let Some(precision) = time_precision(ty) else {
         return false;
     };
     let Some(t) = cell.as_str().and_then(|s| s.parse::<NaiveTime>().ok()) else {
