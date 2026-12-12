@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the checked version after environment approval
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  # Enable RELEASE_PLZ_PR_ENABLED after installing the release app and adding its secrets.
+  release-pr:
+    if: >-
+      github.repository == 'mag1cfrog/spark-sql-conformance' &&
+      github.event_name == 'push' && vars.RELEASE_PLZ_PR_ENABLED == 'true' &&
+      !startsWith(github.event.head_commit.message, 'chore: release v') &&
+      !contains(github.event.head_commit.message, 'release-plz-')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-plz-pr
+      cancel-in-progress: true
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: app
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5
+        with:
+          version: '0.3.171'
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+
+  checks:
+    if: >-
+      github.repository == 'mag1cfrog/spark-sql-conformance' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       startsWith(github.event.head_commit.message, 'chore: release v') ||
+       contains(github.event.head_commit.message, 'release-plz-'))
+    uses: ./.github/workflows/ci.yml
+
+  dry-run:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - run: cargo publish --locked --all-features --dry-run
+
+  # Publish 0.1.0 manually, then configure the trusted publisher for this workflow
+  # and the crates-io-release environment before enabling CRATES_IO_TRUSTED_PUBLISHING.
+  publish:
+    needs: dry-run
+    if: >-
+      vars.CRATES_IO_TRUSTED_PUBLISHING == 'true' &&
+      (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-latest
+    environment: crates-io-release
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+    concurrency: crates-io-release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5
+        with:
+          version: '0.3.171'
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
