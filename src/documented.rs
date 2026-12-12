@@ -1,0 +1,267 @@
+//! Frozen Spark SQL examples from the registration review.
+
+use chrono::{NaiveTime, Timelike};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{Case, Suite};
+
+/// Load the 1,432 documented queries in both ANSI modes. These examples
+/// compare executed types and row multisets. Column labels were not captured.
+pub fn documented_examples() -> serde_json::Result<Suite<Outcome<TypedRows>>> {
+    serde_json::from_str(include_str!("../fixtures/documented.json"))
+}
+
+/// A successful result or a Spark error condition. Some execution errors
+/// occur after Spark has already reported the output types.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Outcome<T> {
+    Success {
+        result: T,
+    },
+    Failure {
+        error: String,
+        #[serde(default)]
+        types: Vec<Value>,
+    },
+}
+
+/// Use Spark JSON types in column order. Keep booleans and integers as JSON
+/// values. Encode decimals as text, floats with Python's `float.hex()`,
+/// binary as base64, and dates and times as ISO strings. Arrays and structs
+/// are ordered lists. Maps are lists of key-value pairs. Day-time intervals
+/// use microseconds. Calendar and year-month intervals use Spark's JSON text.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TypedRows {
+    pub types: Vec<Value>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+impl Case<Outcome<TypedRows>> {
+    /// Check a documented query. Clock queries require the actual query's
+    /// start and finish times in microseconds since the Unix epoch.
+    pub fn matches(&self, actual: &Outcome<TypedRows>, window_us: Option<[u64; 2]>) -> bool {
+        let (Outcome::Success { result: expected }, Outcome::Success { result }) =
+            (&self.expected, actual)
+        else {
+            return &self.expected == actual;
+        };
+        if expected.types != result.types
+            || expected.rows.len() != result.rows.len()
+            || result.rows.iter().any(|r| r.len() != result.types.len())
+        {
+            return false;
+        }
+        let first = result.rows.first().and_then(|row| row.first());
+        match self.id.as_str() {
+            "scalar.datetime.unix_timestamp/01"
+            | "scalar.datetime.current_time/01"
+            | "scalar.datetime.current_time/02"
+            | "scalar.datetime.current_time/03"
+            | "scalar.datetime.current_time/04"
+            | "scalar.datetime.current_time/05" => first
+                .zip(window_us)
+                .is_some_and(|(cell, window)| clock_matches(&result.types[0], cell, window)),
+            // All three values tie. Every row of the same window must agree.
+            "aggregate.aggregate.mode/04" | "window.window.mode/04" => {
+                matches!(first.and_then(Value::as_i64), Some(-10 | 0 | 10))
+                    && result.rows.iter().all(|r| r.first() == first)
+            }
+            _ => {
+                let set = matches!(
+                    self.id.as_str(),
+                    "aggregate.aggregate.collect_set/01" | "window.window.collect_set/01"
+                );
+                expected.rows == result.rows
+                    || canonical_rows(expected, set) == canonical_rows(result, set)
+            }
+        }
+    }
+}
+
+fn canonical_rows(result: &TypedRows, set: bool) -> Vec<Vec<Value>> {
+    let mut rows = result.rows.clone();
+    for row in &mut rows {
+        for (cell, ty) in row.iter_mut().zip(&result.types) {
+            if (set || ty["type"] == "map")
+                && let Some(items) = cell.as_array_mut()
+            {
+                items.sort_by_cached_key(Value::to_string);
+            }
+        }
+    }
+    rows.sort_by_cached_key(|row| row.iter().map(Value::to_string).collect::<Vec<_>>());
+    rows
+}
+
+fn clock_matches(ty: &Value, cell: &Value, [start, end]: [u64; 2]) -> bool {
+    if start > end {
+        return false;
+    }
+    const SECOND: u64 = 1_000_000;
+    const DAY: u64 = 86_400 * SECOND;
+    if ty == "long" {
+        return cell
+            .as_u64()
+            .is_some_and(|s| (start / SECOND..=end / SECOND).contains(&s));
+    }
+    let Some(precision) = ty
+        .as_str()
+        .and_then(|s| {
+            s.strip_prefix("time(")?
+                .strip_suffix(')')?
+                .parse::<u32>()
+                .ok()
+        })
+        .filter(|p| *p <= 6)
+    else {
+        return false;
+    };
+    let Some(t) = cell.as_str().and_then(|s| s.parse::<NaiveTime>().ok()) else {
+        return false;
+    };
+    let tick = 10_u64.pow(6 - precision);
+    let nanos = u64::from(t.nanosecond());
+    if nanos >= 1_000_000_000 || !nanos.is_multiple_of(tick * 1000) {
+        return false;
+    }
+    // The first possible value is the start truncated to Spark's declared
+    // precision. Count forward modulo a day to handle midnight in UTC.
+    let time = u64::from(t.num_seconds_from_midnight()) * SECOND + nanos / 1000;
+    let first = start / tick * tick;
+    (time + DAY - first % DAY) % DAY <= end - first
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn complete_capture_in_both_modes() -> serde_json::Result<()> {
+        let suite = documented_examples()?;
+        assert_eq!(
+            (suite.spark_version.as_str(), suite.timezone.as_str()),
+            ("4.2.0", "UTC")
+        );
+        assert!(suite.tables.is_empty());
+        let mut modes = [BTreeMap::new(), BTreeMap::new()];
+        let mut errors = 0;
+        for case in &suite.cases {
+            let idx = usize::from(case.ansi);
+            assert!(modes[idx].insert(&case.id, &case.sql).is_none());
+            match &case.expected {
+                Outcome::Failure { error, .. } => {
+                    errors += 1;
+                    assert!(!error.is_empty());
+                }
+                Outcome::Success { result } => {
+                    assert!(result.rows.iter().all(|r| r.len() == result.types.len()));
+                }
+            }
+        }
+        assert_eq!(errors, 184);
+        assert_eq!(modes[0].len(), 1432);
+        assert_eq!(modes[0], modes[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn match_errors_by_condition_and_available_types() -> serde_json::Result<()> {
+        let case: Case<Outcome<TypedRows>> = serde_json::from_value(json!({
+            "id":"bad", "ansi":true, "sql":"SELECT 1 / 0",
+            "error":"DIVIDE_BY_ZERO", "types":["double"]
+        }))?;
+        assert!(case.matches(&case.expected, None));
+        for actual in [
+            json!({"error":"PARSE_SYNTAX_ERROR","types":["double"]}),
+            json!({"error":"DIVIDE_BY_ZERO"}),
+            json!({"result":{"types":["double"],"rows":[[null]]}}),
+        ] {
+            assert!(!case.matches(&serde_json::from_value(actual)?, None));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preserve_multiplicity_nested_order_and_types() -> serde_json::Result<()> {
+        let case: Case<Outcome<TypedRows>> = serde_json::from_value(json!({
+            "id":"arrays", "ansi":true, "sql":"SELECT array(1L,2L) UNION ALL SELECT NULL UNION ALL SELECT NULL",
+            "result":{"types":[{"type":"array","elementType":"long"}],"rows":[[[1,2]], [null], [null]]}
+        }))?;
+        let matches = |rows: Value| -> serde_json::Result<bool> {
+            let actual = Outcome::Success {
+                result: TypedRows {
+                    types: vec![json!({"type":"array","elementType":"long"})],
+                    rows: serde_json::from_value(rows)?,
+                },
+            };
+            Ok(case.matches(&actual, None))
+        };
+        assert!(matches(json!([[null], [[1, 2]], [null]]))?);
+        assert!(!matches(json!([[[2, 1]], [null], [null]]))?);
+        assert!(!matches(json!([[[1, 2]], [null]]))?);
+        assert!(!matches(json!([[[1, 2]], [null], ["NULL"]]))?);
+        let different_type = json!({"result":{
+            "types":[{"type":"array","elementType":"integer"}], "rows":[[[1,2]], [null], [null]]
+        }});
+        assert!(!case.matches(&serde_json::from_value(different_type)?, None));
+        Ok(())
+    }
+
+    #[test]
+    fn compare_sets_maps_and_tied_modes_by_sql_semantics() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let suite = documented_examples()?;
+        let check = |id: &str, rows: Value| -> Result<bool, Box<dyn std::error::Error>> {
+            let case = suite
+                .cases
+                .iter()
+                .find(|case| case.id == id)
+                .ok_or("missing case")?;
+            let Outcome::Success { result } = &case.expected else {
+                return Err("expected reference rows".into());
+            };
+            let actual = Outcome::Success {
+                result: TypedRows {
+                    types: result.types.clone(),
+                    rows: serde_json::from_value(rows)?,
+                },
+            };
+            Ok(case.matches(&actual, None))
+        };
+        assert!(check(
+            "aggregate.aggregate.collect_set/01",
+            json!([[[2, 1]]])
+        )?);
+        assert!(!check(
+            "aggregate.aggregate.collect_set/01",
+            json!([[[2, 2]]])
+        )?);
+        assert!(check(
+            "scalar.lambda.map_filter/01",
+            json!([[[[3, -1], [1, 0]]]])
+        )?);
+        assert!(check("window.window.mode/04", json!([[10], [10], [10]]))?);
+        assert!(!check("window.window.mode/04", json!([[10], [0], [10]]))?);
+        assert!(!check("window.window.mode/04", json!([[1], [1], [1]]))?);
+        Ok(())
+    }
+
+    #[test]
+    fn clock_checks_precision_and_midnight_without_accepting_stale_values() {
+        let window = [86_399_123_456, 86_400_000_001];
+        let time = |p, s: &str| clock_matches(&json!(format!("time({p})")), &json!(s), window);
+        assert!(time(3, "23:59:59.123000"));
+        assert!(time(6, "00:00:00.000001"));
+        assert!(!time(6, "23:59:59.123000"));
+        assert!(!time(3, "23:59:59.123456"));
+        assert!(!time(0, "00:00:01"));
+        assert!(!time(6, "invalid"));
+        assert!(clock_matches(&json!("long"), &json!(86400), window));
+        assert!(!clock_matches(&json!("long"), &json!(86398), window));
+    }
+}

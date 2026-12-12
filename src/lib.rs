@@ -28,22 +28,44 @@
 //! Its type letters collapse integer widths and decimal precisions. The Rust
 //! comparison retains exact types and column names.
 //!
-//! From `conformance/`, run `cargo run --locked -- uv run --script adapters/run_pyspark.py`
-//! with Java available to replay on PySpark 4.2.0. To test another engine,
-//! replace the command after `--` with its adapter. The adapter reads one JSON
-//! object from stdin with `spark_version`, `timezone`, `tables`, and an array
-//! of `cases` containing only `id`, `ansi`, and `sql`. Write a JSON array to
-//! stdout with one entry per case, in any order. Send logs to stderr.
+//! With Java and uv available, run both suites on PySpark 4.2.0 from `conformance/`.
+//!
+//! ```sh
+//! cargo run --locked -- --suite all uv run --script adapters/run_pyspark.py
+//! ```
+//!
+//! Use `--suite documented` for [documented_examples] or `--suite registered`
+//! (the default) for [registered_queries]. Each suite starts a fresh adapter.
+//! To test another engine, replace `uv run --script adapters/run_pyspark.py`
+//! with its command. Read one JSON object from stdin with `spark_version`,
+//! `timezone`, `tables`, and an array of `cases` containing only `id`, `ansi`
+//! and `sql`. Write a JSON array to stdout with one entry per case in any
+//! order. Send logs to stderr. Missing, duplicate and extra entries fail the run.
+//!
+//! Registered queries expect ordered rows of text or null and a named schema.
+//! Any error fails the case.
 //!
 //! ```json
 //! [
-//!   {"id":"example","ansi":false,"result":{"schema":[{"name":"v","type":"long"}],"rows":[["1"],[null]]}},
-//!   {"id":"example","ansi":true,"error":"ARITHMETIC_OVERFLOW"}
+//!   {"id":"example","ansi":false,"result":{"schema":[{"name":"v","type":"long"}],"rows":[["1"],[null]]}}
 //! ]
 //! ```
 //!
-//! This suite expects rows for every case. Errors, missing or extra results,
-//! duplicate keys and differences in schema or rows fail the run.
+//! When the request includes `"suite":"documented"`, return [TypedRows] or
+//! the exact Spark error condition. Include any types resolved before an
+//! execution error. Clock queries require `window_us` with the query's UTC
+//! start and end times in microseconds since the Unix epoch.
+//!
+//! ```json
+//! [
+//!   {"id":"example","ansi":false,"result":{"types":["long"],"rows":[[1],[null]]}},
+//!   {"id":"example","ansi":true,"error":"ARITHMETIC_OVERFLOW","types":["long"]}
+//! ]
+//! ```
+
+mod documented;
+
+pub use documented::{Outcome, TypedRows, documented_examples};
 
 use std::collections::BTreeMap;
 
@@ -56,7 +78,7 @@ pub fn registered_queries() -> serde_json::Result<Suite> {
 
 /// Reference results for queries sharing one set of logical inputs.
 #[derive(Debug, Deserialize)]
-pub struct Suite {
+pub struct Suite<T = QueryResult> {
     /// Version of Apache Spark that produced the results.
     pub spark_version: String,
     /// Spark session time zone for every case.
@@ -64,21 +86,21 @@ pub struct Suite {
     /// Table name to SELECT statement defining its rows and column names.
     pub tables: BTreeMap<String, String>,
     /// Each query appears once per ANSI setting.
-    pub cases: Vec<Case>,
+    pub cases: Vec<Case<T>>,
 }
 
 /// One read-only query. The pair (id, ansi) identifies an observation.
 #[derive(Debug, Deserialize)]
-pub struct Case {
+pub struct Case<T = QueryResult> {
     /// Stable query name across ANSI settings.
     pub id: String,
     /// Value of spark.sql.ansi.enabled.
     pub ansi: bool,
     /// SQL to submit unchanged.
     pub sql: String,
-    /// Spark's executed columns and ordered rows.
+    /// Spark reference answer for this query and ANSI mode.
     #[serde(flatten)]
-    pub expected: QueryResult,
+    pub expected: T,
 }
 
 /// Compare columns and rows in order, preserving duplicate rows.

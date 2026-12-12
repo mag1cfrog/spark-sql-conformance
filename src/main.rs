@@ -3,47 +3,57 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::fmt::Debug;
 use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use spark_sql_conformance::{QueryResult, Suite, registered_queries};
+use spark_sql_conformance::{
+    Case, Outcome, QueryResult, Suite, TypedRows, documented_examples, registered_queries,
+};
 
-fn request(suite: &Suite) -> Value {
+fn request<T>(suite: &Suite<T>, name: &str) -> Value {
     let cases: Vec<_> = suite
         .cases
         .iter()
         .map(|c| json!({"id": c.id, "ansi": c.ansi, "sql": c.sql}))
         .collect();
-    json!({
+    let mut batch = json!({
         "spark_version": suite.spark_version,
         "timezone": suite.timezone,
         "tables": suite.tables,
         "cases": cases,
-    })
+    });
+    if name != "registered" {
+        batch["suite"] = json!(name);
+    }
+    batch
 }
 
 #[derive(Deserialize)]
-struct Observation {
+struct Observation<T> {
     id: String,
     ansi: bool,
+    window_us: Option<[u64; 2]>,
     #[serde(flatten)]
-    outcome: Outcome,
+    outcome: Outcome<T>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum Outcome {
-    Success { result: QueryResult },
-    Failure { error: String },
+fn registered_matches(case: &Case, obs: &Observation<QueryResult>) -> bool {
+    matches!(&obs.outcome, Outcome::Success { result } if *result == case.expected)
 }
 
-fn check(suite: &Suite, observations: &[Observation]) -> Result<usize, String> {
+fn check<E: Debug, T: Debug>(
+    suite: &Suite<E>,
+    observations: &[Observation<T>],
+    agrees: impl Fn(&Case<E>, &Observation<T>) -> bool,
+) -> Result<usize, String> {
     let mut results = BTreeMap::new();
     for obs in observations {
         let key = (obs.id.as_str(), obs.ansi);
-        if results.insert(key, &obs.outcome).is_some() {
+        if results.insert(key, obs).is_some() {
             return Err(format!("duplicate result for {} ANSI={}", obs.id, obs.ansi));
         }
     }
@@ -52,11 +62,11 @@ fn check(suite: &Suite, observations: &[Observation]) -> Result<usize, String> {
         let label = format!("{} ANSI={}", case.id, case.ansi);
         match results.remove(&(case.id.as_str(), case.ansi)) {
             None => eprintln!("{label}: missing result"),
-            Some(Outcome::Failure { error }) => eprintln!("{label}: {error}"),
-            Some(Outcome::Success { result }) if result == &case.expected => passed += 1,
-            Some(Outcome::Success { result }) => {
-                eprintln!("{label}: expected {:?}, got {result:?}", case.expected);
-            }
+            Some(obs) if agrees(case, obs) => passed += 1,
+            Some(obs) => eprintln!(
+                "{label}: expected {:?}, got {:?}",
+                case.expected, obs.outcome
+            ),
         }
     }
     if let Some((id, ansi)) = results.keys().next() {
@@ -65,8 +75,14 @@ fn check(suite: &Suite, observations: &[Observation]) -> Result<usize, String> {
     Ok(passed)
 }
 
-fn run(mut command: Command, suite: &Suite) -> Result<Vec<Observation>, Box<dyn Error>> {
-    let input = serde_json::to_vec(&request(suite))?;
+fn run<E: Debug, T: Debug + DeserializeOwned>(
+    command: &mut Command,
+    name: &str,
+    suite: Suite<E>,
+    agrees: impl Fn(&Case<E>, &Observation<T>) -> bool,
+) -> Result<bool, Box<dyn Error>> {
+    let input = serde_json::to_vec(&request(&suite, name))?;
+    let start = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -75,29 +91,65 @@ fn run(mut command: Command, suite: &Suite) -> Result<Vec<Observation>, Box<dyn 
     // Drain stdout while sending the batch, even if both exceed the pipe buffers.
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let output = child.wait_with_output()?;
+    let end = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
     let sent = writer.join().map_err(|_| "adapter input thread failed")?;
     if !output.status.success() {
         return Err(format!("adapter exited with {}", output.status).into());
     }
     sent?;
-    Ok(serde_json::from_slice(&output.stdout)?)
+    let observations: Vec<Observation<T>> = serde_json::from_slice(&output.stdout)?;
+    for obs in &observations {
+        if let Some([lo, hi]) = obs.window_us
+            && (u128::from(lo) < start || lo > hi || u128::from(hi) > end)
+        {
+            return Err(format!("{} ANSI={}: invalid query window", obs.id, obs.ansi).into());
+        }
+    }
+    let passed = check(&suite, &observations, agrees)?;
+    let total = suite.cases.len();
+    println!(
+        "{name}: {passed}/{total} passed against Spark {}",
+        suite.spark_version
+    );
+    Ok(passed == total)
 }
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let program = args
-        .next()
-        .ok_or("usage: spark-sql-conformance PROGRAM [ARGS...]")?;
-    let mut command = Command::new(program);
+    const USAGE: &str =
+        "usage: spark-sql-conformance [--suite registered|documented|all] PROGRAM [ARGS...]";
+    let mut args = std::env::args_os().skip(1).peekable();
+    let selection = if args.next_if(|a| a == "--suite").is_some() {
+        args.next().ok_or(USAGE)?
+    } else {
+        "registered".into()
+    };
+    let suites: &[&str] = match selection.to_str() {
+        Some("registered") => &["registered"],
+        Some("documented") => &["documented"],
+        Some("all") => &["registered", "documented"],
+        _ => return Err(USAGE.into()),
+    };
+    let mut command = Command::new(args.next().ok_or(USAGE)?);
     command.args(args);
-    let suite = registered_queries()?;
-    let passed = check(&suite, &run(command, &suite)?)?;
-    let total = suite.cases.len();
-    println!(
-        "{passed}/{total} passed against Spark {}",
-        suite.spark_version
-    );
-    Ok(if passed == total {
+    let mut passed = true;
+    for &name in suites {
+        passed &= if name == "registered" {
+            run(
+                &mut command,
+                name,
+                registered_queries()?,
+                registered_matches,
+            )?
+        } else {
+            run(
+                &mut command,
+                name,
+                documented_examples()?,
+                |case, obs: &Observation<TypedRows>| case.matches(&obs.outcome, obs.window_us),
+            )?
+        };
+    }
+    Ok(if passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -110,15 +162,22 @@ mod tests {
 
     #[test]
     fn send_inputs_without_reference_answers() -> serde_json::Result<()> {
-        let suite = registered_queries()?;
-        let batch = request(&suite);
-        assert_eq!(batch["tables"], json!(suite.tables));
-        for (i, case) in suite.cases.iter().enumerate() {
+        fn assert_inputs<T>(suite: &Suite<T>, name: &str) {
+            let batch = request(suite, name);
+            assert_eq!(batch["tables"], json!(suite.tables));
             assert_eq!(
-                batch["cases"][i],
-                json!({"id":case.id, "ansi":case.ansi, "sql":case.sql})
+                batch["cases"].as_array().map(Vec::len),
+                Some(suite.cases.len())
             );
+            for (i, case) in suite.cases.iter().enumerate() {
+                assert_eq!(
+                    batch["cases"][i],
+                    json!({"id":case.id, "ansi":case.ansi, "sql":case.sql})
+                );
+            }
         }
+        assert_inputs(&registered_queries()?, "registered");
+        assert_inputs(&documented_examples()?, "documented");
         Ok(())
     }
 
@@ -136,8 +195,8 @@ mod tests {
             })
         };
         let compare = |entries: Value| -> Result<usize, Box<dyn Error>> {
-            let observations: Vec<Observation> = serde_json::from_value(entries)?;
-            Ok(check(&suite, &observations)?)
+            let observations: Vec<Observation<QueryResult>> = serde_json::from_value(entries)?;
+            Ok(check(&suite, &observations, registered_matches)?)
         };
         let mut entries = json!([answer(true), answer(false)]);
         assert_eq!(compare(entries.clone())?, 2);

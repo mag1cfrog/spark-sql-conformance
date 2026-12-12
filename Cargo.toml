@@ -7,5 +7,6 @@ license = "Apache-2.0"
 repository = "https://github.com/mag1cfrog/delta-arrow-reader"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
