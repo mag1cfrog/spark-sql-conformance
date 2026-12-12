@@ -56,7 +56,9 @@ impl ArrowResult {
     }
 
     /// Provide Spark JSON types from the executed plan when Arrow omits
-    /// logical information such as TIME precision or interval qualifiers.
+    /// logical information such as TIME precision, string collations or
+    /// interval qualifiers. Use `"string collate UTF8_LCASE"` for a UTF-8
+    /// column if the executed plan declares that collation.
     /// Supply one entry per column. Use `serde_json::Value::Null` to keep
     /// a column's inferred type.
     /// The checker validates these against the schema and the actual values.

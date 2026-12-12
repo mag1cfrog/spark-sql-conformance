@@ -261,6 +261,10 @@ fn spark_json_type(
     use DataType::*;
     match ty {
         Dictionary(_, value) => spark_json_type(value, hint, mode),
+        Utf8 | LargeUtf8 | Utf8View => match hint.and_then(Value::as_str) {
+            Some(name) if crate::sql_result::collated_string(name) => Ok(name.into()),
+            _ => Ok("string".into()),
+        },
         UInt8 | UInt16 | UInt32 | UInt64 if mode == TypeMode::Preserve => {
             Ok(ty.to_string().to_ascii_lowercase().into())
         }

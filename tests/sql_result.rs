@@ -308,3 +308,42 @@ fn explicit_variant_text_distinguishes_a_number_from_a_string_and_rejects_bad_js
         assert!(QueryResult::try_from(result(bad)).is_err());
     }
 }
+
+#[test]
+fn only_utc_timestamps_accept_explicit_utc_suffixes() {
+    let result = |name: &str, suffix: &str| SqlResult {
+        names: vec!["t".into()],
+        types: vec![name.into()],
+        rows: vec![vec![format!("2020-01-02T03:04:05.012{suffix}").into()]],
+    };
+    for suffix in ["Z", "+00:00"] {
+        assert_eq!(
+            TypedRows::try_from(result("timestamp", suffix))
+                .unwrap()
+                .rows[0][0],
+            "2020-01-02T03:04:05.012000"
+        );
+        assert_eq!(
+            QueryResult::try_from(result("timestamp", suffix))
+                .unwrap()
+                .rows[0][0]
+                .as_deref(),
+            Some("2020-01-02 03:04:05.012000")
+        );
+        assert!(TypedRows::try_from(result("timestamp_ntz", suffix)).is_err());
+    }
+    for suffix in ["+01:00", "-07:00", "Z+00:00", "+00:00Z"] {
+        assert!(TypedRows::try_from(result("timestamp", suffix)).is_err());
+    }
+}
+
+#[test]
+fn legacy_schemas_accept_diagnostics_without_mixing_result_formats() {
+    let mut row = json!({"schema":[],"rows":[[]],"elapsed_ms":1,"stats":{"memory":20}});
+    assert!(serde_json::from_value::<QueryResult>(row.clone()).is_ok());
+    for field in ["names", "types", "ipc_base64"] {
+        row[field] = Value::Null;
+        assert!(serde_json::from_value::<QueryResult>(row.clone()).is_err());
+        row.as_object_mut().unwrap().remove(field);
+    }
+}

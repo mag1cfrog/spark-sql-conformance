@@ -61,6 +61,7 @@ impl Coverage {
         suite: &Suite<E>,
         report: &Report,
         observations: &[Observation<E::Output>],
+        retain_details: bool,
     ) -> serde_json::Result<(Self, RowComparison, Vec<Value>)>
     where
         E::Output: Serialize,
@@ -103,6 +104,9 @@ impl Coverage {
                 rows.data_passed += usize::from(failure.is_none() || names_only);
                 rows.schema_passed += usize::from(failure.is_none() && !names_only);
                 rows.column_names_only += usize::from(names_only);
+            }
+            if !retain_details {
+                continue;
             }
             // Keep 64-bit integers exact when the browser parses the report.
             let expected = serde_json::to_string_pretty(&case.expected)?;

@@ -46,10 +46,18 @@ async fn check(session: &mut impl Session) -> io::Result<()> {
             session.query(case.sql()).await.map_err(ExecutionError::sql)
         }).await?;
     report.print_summary();
-    report.write_json("baseline.json")?;
-    report.write_html("report.html")
+    report.write_json("results.json")?;
+    report.write_html("report.html")?;
+    if !report.is_success() {
+        return Err(io::Error::other("Spark SQL checks failed. See report.html"));
+    }
+    Ok(())
 }
 ```
+
+Call `check(&mut session).await?` from your test. The runner returns a
+report even when every query fails. The helper saves both files before
+checking the score, so you can inspect failures in `report.html`.
 
 The trait describes the session in this example. You can call your
 engine directly inside the closure. For a synchronous engine use `run`.
@@ -100,8 +108,9 @@ On reset, loop over `case.tables()`. For each `ArrowTable`, call
 `let (schema, batches) = arrow_input!(arrow_ipc, table)?;` with your
 engine's IPC module. If the engine reads IPC streams directly, pass it
 `table.ipc()`. Keep the schema even for empty tables. Empty tables and
-tables with year-month intervals include the original Spark schema in
-the Arrow schema metadata under `spark_schema`.
+tables with TIME or year-month intervals carry the original Spark schema
+in the Arrow schema metadata under `spark_schema`. For example, the
+`time64[ns]` column in `trunc_time_view` holds Spark `time(6)` values.
 
 Register `table.name` using the same case rules as your SQL parser.
 For example, a query that reads `testData` might look up `testdata`.
@@ -199,8 +208,8 @@ checker decodes it. Keep the executed schema even for zero batches.
 If you have the stream already, use `ArrowResult::from_ipc(bytes)?`.
 The IPC path preserves unsigned integers. An engine returning `UInt64`
 where Spark expects `long` gets a type mismatch. Use `with_types` on
-the Arrow result to supply TIME precision or interval qualifiers from
-the engine. Put `serde_json::Value::Null` in positions to infer.
+the Arrow result to supply TIME precision, interval qualifiers or string
+collations from the engine. Put `serde_json::Value::Null` in positions to infer.
 
 Durations keep their original units unless you supply a Spark interval
 type. Conversion to microseconds must be exact. The IPC path preserves

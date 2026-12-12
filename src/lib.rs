@@ -85,13 +85,40 @@ pub struct Case<T = QueryResult> {
 
 /// Compare columns in order and preserve duplicate rows.
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "TextResult")]
 pub struct QueryResult {
     /// Executed names and SQL types, excluding nullability and metadata.
     pub schema: Vec<Column>,
     /// Non-null cells use Spark's captured text, including decimal scale.
     /// SQL NULL is None, distinct from the string "NULL".
     pub rows: Vec<Vec<Option<String>>>,
+}
+
+// The 0.1 text format allowed extra fields such as elapsed_ms. Keep
+// accepting those, but reject a second result encoding even if it is null.
+#[derive(Deserialize)]
+struct TextResult {
+    schema: Vec<Column>,
+    rows: Vec<Vec<Option<String>>>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+impl TryFrom<TextResult> for QueryResult {
+    type Error = &'static str;
+
+    fn try_from(result: TextResult) -> Result<Self, Self::Error> {
+        if ["names", "types", "ipc_base64"]
+            .iter()
+            .any(|k| result.extra.contains_key(*k))
+        {
+            return Err("cannot mix schema with names, types or ipc_base64");
+        }
+        Ok(Self {
+            schema: result.schema,
+            rows: result.rows,
+        })
+    }
 }
 
 /// One output column.

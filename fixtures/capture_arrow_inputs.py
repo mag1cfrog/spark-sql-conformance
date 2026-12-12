@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pyarrow as pa
 from pyspark.sql import SparkSession, functions as F
-from pyspark.sql.types import YearMonthIntervalType
+from pyspark.sql.types import TimeType, YearMonthIntervalType
 
 
 FIXTURES = Path(__file__).resolve().parent
@@ -78,10 +78,11 @@ def main():
                 frame = session.sql(sql)
                 frame.createOrReplaceTempView(name)
                 table = arrow_table(frame)
-                # Some clients cannot infer an empty table or distinguish
-                # YEAR-MONTH qualifiers from Arrow's month/day/nano storage.
-                if not table.num_rows or any(isinstance(f.dataType, YearMonthIntervalType)
-                                             for f in frame.schema):
+                # Empty inputs need an explicit schema. Arrow storage alone
+                # loses TIME precision and year-month interval qualifiers.
+                if not table.num_rows or any(
+                    isinstance(f.dataType, (TimeType, YearMonthIntervalType)) for f in frame.schema
+                ):
                     metadata = dict(table.schema.metadata or {})
                     metadata[b"spark_schema"] = frame.schema.json().encode()
                     table = table.replace_schema_metadata(metadata)

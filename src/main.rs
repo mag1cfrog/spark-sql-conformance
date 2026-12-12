@@ -208,6 +208,7 @@ where
         stream::run(&mut command, request, limit)?
     } else {
         let input = serde_json::to_vec(&request)?;
+        drop(request);
         let output = batch(command, input)?;
         serde_json::from_slice::<Vec<&serde_json::value::RawValue>>(&output)?
             .into_iter()
@@ -219,7 +220,12 @@ where
         .into_iter()
         .map(normalize)
         .collect::<io::Result<Vec<_>>>()?;
-    Ok(Some(SuiteReport::check(
+    let check = if options.format == Format::Html {
+        SuiteReport::check
+    } else {
+        SuiteReport::check_summary
+    };
+    Ok(Some(check(
         name,
         suite,
         options.profile,

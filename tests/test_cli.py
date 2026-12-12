@@ -155,6 +155,8 @@ def adapter(mode):
                 "schema": [{"name": "n", "type": "long"}, {"name": "total", "type": "long"}],
                 "rows": [["0", None]],
             }
+            if mode == "legacy_extra":
+                entry["result"]["elapsed_ms"] = 1
             if mode == "mixed_fields":
                 entry["result"].update(names=["wrong"], types=["integer"])
         else:
@@ -281,6 +283,11 @@ class Cli(unittest.TestCase):
         result = self.run_cli("run", "--case", "empty_rollup", "--format", "json", "--", mode="bad_width")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads(result.stdout)["summary"]["runner_error"], 2)
+
+    def test_legacy_results_can_include_engine_diagnostics(self):
+        result = self.run_cli("run", "--case", "empty_rollup", "--format", "json", "--", mode="legacy_extra")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["summary"]["passed"], 2)
 
     def test_conflicting_result_shapes_cannot_fall_back_to_legacy(self):
         result = self.run_cli("run", "--case", "empty_rollup", "--format", "json", "--", mode="mixed_fields")

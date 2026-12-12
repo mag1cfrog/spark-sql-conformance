@@ -247,11 +247,51 @@ impl SuiteReport {
     /// range must enclose every query's reported execution window.
     pub fn check<E: Expectation + Serialize>(
         name: &str,
+        suite: Suite<E>,
+        profile: Profile,
+        input_mode: InputMode,
+        observations: &[Observation<E::Output>],
+        window: std::ops::RangeInclusive<SystemTime>,
+    ) -> io::Result<Self>
+    where
+        E::Output: Serialize,
+    {
+        Self::score(name, suite, profile, input_mode, observations, window, true)
+    }
+
+    /// Score the same observations for text and JSON output without storing
+    /// SQL and formatted answers for the HTML case browser. The baseline
+    /// fingerprint, scores and failure list are identical to [Self::check].
+    pub fn check_summary<E: Expectation + Serialize>(
+        name: &str,
+        suite: Suite<E>,
+        profile: Profile,
+        input_mode: InputMode,
+        observations: &[Observation<E::Output>],
+        window: std::ops::RangeInclusive<SystemTime>,
+    ) -> io::Result<Self>
+    where
+        E::Output: Serialize,
+    {
+        Self::score(
+            name,
+            suite,
+            profile,
+            input_mode,
+            observations,
+            window,
+            false,
+        )
+    }
+
+    fn score<E: Expectation + Serialize>(
+        name: &str,
         mut suite: Suite<E>,
         profile: Profile,
         input_mode: InputMode,
         observations: &[Observation<E::Output>],
         window: std::ops::RangeInclusive<SystemTime>,
+        retain_details: bool,
     ) -> io::Result<Self>
     where
         E::Output: Serialize,
@@ -268,13 +308,17 @@ impl SuiteReport {
             .check_batch(observations, *window.start(), *window.end())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let (coverage, row_comparison, details) =
-            Coverage::for_suite(&suite, &report, observations)?;
+            Coverage::for_suite(&suite, &report, observations, retain_details)?;
         Ok(Self {
             name: name.into(),
             suite_sha256: input_mode.suite_sha256(&suite, profile)?,
             input_mode,
             spark_version: suite.spark_version,
-            tables: suite.tables,
+            tables: if retain_details {
+                suite.tables
+            } else {
+                Default::default()
+            },
             report,
             coverage,
             row_comparison,

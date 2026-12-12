@@ -398,3 +398,60 @@ fn unions_keep_tags_null_children_and_dense_offsets() -> Result<(), Box<dyn std:
     }
     Ok(())
 }
+
+#[test]
+fn collation_is_an_explicit_hint_only_for_arrow_strings() {
+    use arrow_array::StringArray;
+    let b =
+        RecordBatch::try_from_iter([("v", Arc::new(StringArray::from(vec!["Ab"])) as ArrayRef)])
+            .unwrap();
+    let hint = json!("string collate UTF8_LCASE");
+    let ipc = || arrow_result!(arrow_ipc, b.schema(), [&b]).unwrap();
+    assert_eq!(ipc().into_sql_result().unwrap().types, [json!("string")]);
+    let collated = ipc().with_types([hint.clone()]).into_sql_result().unwrap();
+    assert_eq!(collated.types, std::slice::from_ref(&hint));
+    assert_eq!(collated.rows[0][0], "Ab");
+    let numbers = batch();
+    assert!(
+        arrow_result!(arrow_ipc, numbers.schema(), [&numbers])
+            .unwrap()
+            .with_types([hint])
+            .into_sql_result()
+            .is_err()
+    );
+    for invalid in [
+        "string collate ",
+        "string collate UTF8_LCASE,int",
+        "string collate x y",
+    ] {
+        assert!(
+            ipc()
+                .with_types([json!(invalid)])
+                .into_sql_result()
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn nested_collation_preserves_string_quoting_and_nullability() {
+    use arrow_array::{ListArray, StringArray};
+    use arrow_buffer::OffsetBuffer;
+    let list = ListArray::new(
+        Arc::new(Field::new("item", DataType::Utf8, false)),
+        OffsetBuffer::from_lengths([2]),
+        Arc::new(StringArray::from(vec!["a,b", "C"])),
+        None,
+    );
+    let b = RecordBatch::try_from_iter([("v", Arc::new(list) as ArrayRef)]).unwrap();
+    let hint =
+        json!({"type":"array","elementType":"string collate UTF8_LCASE","containsNull":false});
+    let ipc = || arrow_result!(arrow_ipc, b.schema(), [&b]).unwrap();
+    let q = ipc().with_types([hint.clone()]).into_sql_result().unwrap();
+    let text = QueryResult::try_from(q).unwrap();
+    assert_eq!(text.schema[0].data_type, "array<string collate UTF8_LCASE>");
+    assert_eq!(text.rows[0][0].as_deref(), Some(r#"["a,b","C"]"#));
+    let mut bad = hint;
+    bad["containsNull"] = true.into();
+    assert!(ipc().with_types([bad]).into_sql_result().is_err());
+}

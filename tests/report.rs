@@ -261,3 +261,58 @@ fn stored_reports_must_be_internally_consistent() -> TestResult {
     assert!(serde_json::from_value::<spark_sql_conformance::Report>(duplicate).is_err());
     Ok(())
 }
+
+#[test]
+fn summary_only_scoring_has_the_same_scores_failures_and_baseline() -> TestResult {
+    use spark_sql_conformance::{InputMode, Profile, RunReport, SuiteReport};
+
+    let now = SystemTime::now();
+    let suite = registered_queries()?;
+    let first = &suite.cases[0];
+    let mut result = json!(first.expected);
+    result["schema"][0]["name"] = json!("renamed");
+    let observations = [Observation {
+        id: first.id.clone(),
+        ansi: first.ansi,
+        window_us: None,
+        outcome: Outcome::Success {
+            result: serde_json::from_value::<QueryResult>(result)?,
+        },
+    }];
+    for profile in [Profile::Full, Profile::Schema, Profile::Data] {
+        let check = |details| {
+            let score = if details {
+                SuiteReport::check
+            } else {
+                SuiteReport::check_summary
+            };
+            RunReport::from_suites(vec![score(
+                "registered",
+                registered_queries()?,
+                profile,
+                InputMode::Sql,
+                &observations,
+                now..=now,
+            )?])
+        };
+        let full = check(true)?;
+        let compact = check(false)?;
+        assert_eq!(json!(full), json!(compact));
+        assert_eq!(compact.row_comparison().column_names_only, 1);
+        let cases = |run: &RunReport| -> serde_json::Value {
+            let html = run.to_html();
+            let payload = html
+                .split_once(r#"id="report">"#)
+                .unwrap()
+                .1
+                .split_once("</script>")
+                .unwrap()
+                .0;
+            let mut report: serde_json::Value = serde_json::from_str(payload).unwrap();
+            report["suites"][0]["cases"].take()
+        };
+        assert_eq!(cases(&full).as_array().unwrap().len(), suite.cases.len());
+        assert_eq!(cases(&compact), json!([]));
+    }
+    Ok(())
+}

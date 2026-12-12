@@ -31,6 +31,7 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
     let mut row_count = 0;
     let mut empty = 0;
     let mut explicit = vec![];
+    let mut time_fields = 0;
     for table in groups.values().flat_map(|v| v.iter()) {
         assert_eq!(table.as_object().unwrap().len(), 2);
         let ipc = STANDARD
@@ -45,6 +46,10 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
             assert_eq!(fields.len(), schema.fields().len());
             for (original, field) in fields.iter().zip(schema.fields()) {
                 assert_eq!(original["name"], field.name().as_str());
+                if matches!(field.data_type(), arrow_schema::DataType::Time64(_)) {
+                    assert_eq!(original["type"], "time(6)");
+                    time_fields += 1;
+                }
                 if field.data_type()
                     == &arrow_schema::DataType::Interval(arrow_schema::IntervalUnit::MonthDayNano)
                 {
@@ -66,7 +71,17 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
         (70, 141, 584, 1)
     );
     explicit.sort_unstable();
-    assert_eq!(explicit, ["empty_table", "intervals", "t"]);
+    assert_eq!(
+        explicit,
+        [
+            "empty_table",
+            "intervals",
+            "t",
+            "timediff_view",
+            "trunc_time_view"
+        ]
+    );
+    assert_eq!(time_fields, 3);
 
     let mut queries = queries.into_iter();
     let mut with_tables = 0;

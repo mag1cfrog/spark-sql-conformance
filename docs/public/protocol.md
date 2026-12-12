@@ -59,11 +59,12 @@ def input_tables(batch, case):
             yield table["name"], pa.ipc.open_stream(stream).read_all()
 ```
 
-Empty tables and tables with year-month intervals carry the original
-Spark schema as UTF-8 JSON in the Arrow schema metadata key `spark_schema`.
-Use it when your client needs an explicit schema. A month count can
-represent different interval qualifiers. Preserve the original qualifier
-and never convert months to a fixed number of days.
+Empty tables and tables with TIME or year-month intervals carry the
+original Spark schema as UTF-8 JSON in the Arrow schema metadata key
+`spark_schema`. Use it to recover the declared precision of TIME. For
+example, Arrow stores `time(6)` in `trunc_time_view` as `time64[ns]`.
+A month count can represent different interval qualifiers. Preserve
+the original qualifier and never convert months to a fixed number of days.
 
 Start with a clean session whenever `ansi` or `input_id` changes. Clear
 old tables even when the next case has no ID. Register each name using
@@ -100,6 +101,11 @@ finite floats as JSON numbers and special values as `"nan"`, `"inf"` or
 `{"type":"array","elementType":"string","containsNull":false}` if the
 element type forbids nulls. Send the cell as a JSON array.
 
+For `timestamp`, send UTC values such as `2020-01-02T03:04:05Z`.
+The checker also accepts `+00:00` or no suffix. Convert other offsets to
+UTC first. For `timestamp_ntz`, send the local date and time without a
+zone.
+
 Existing adapters can keep using the suite-specific formats below.
 Choose one format for each result.
 
@@ -128,7 +134,11 @@ def observation(case, table):
 
 The CLI infers types from the schema. If your engine knows a Spark type
 that Arrow leaves ambiguous, add `result.types` with one Spark JSON type
-per column. Use `null` for each column you want the CLI to infer.
+per column. Use `null` for each column you want the CLI to infer. For
+example, `["string collate UTF8_LCASE", null]` preserves the first
+column's collation and infers the second column's type. Supply the
+collation from the executed plan. An unannotated Arrow string stays
+`string` even when the reference uses a collation.
 For [queries that read the clock](#documented-results), include `window_us`
 alongside `result`.
 
@@ -151,6 +161,9 @@ The example below is a single observation. Wrap all observations in an array.
   }
 }
 ```
+
+You can keep diagnostic fields such as `result.elapsed_ms` in this
+format. Do not combine `schema` with `names`, `types` or `ipc_base64`.
 
 Send rows in execution order. The checker accepts any order for Apache
 queries without an outer `ORDER BY`. It always counts duplicates.

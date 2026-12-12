@@ -264,6 +264,15 @@ fn encode(v: &mut Value, ty: &Value, format: Format) -> io::Result<()> {
     Ok(())
 }
 
+// The engine supplies the collation name. Preserve it exactly for type
+// comparison, and never interpret SQL fragments as part of the type.
+pub(crate) fn collated_string(name: &str) -> bool {
+    name.strip_prefix("string collate ").is_some_and(|id| {
+        id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    })
+}
+
 fn scalar(v: &mut Value, name: &str, format: Format) -> io::Result<()> {
     let typed = format == Format::Typed;
     let bad = || invalid(format!("invalid cell for {name}"));
@@ -335,7 +344,7 @@ fn scalar(v: &mut Value, name: &str, format: Format) -> io::Result<()> {
             }
         }
         _ if !v.is_string() => return Err(bad()),
-        "string" if format == Format::Nested => {
+        ty if format == Format::Nested && (ty == "string" || collated_string(ty)) => {
             // Hive leaves quotes in strings like XML text intact. Escape
             // delimiters next to quotes so one value cannot become two.
             let s = v.as_str().ok_or_else(bad)?;
@@ -457,6 +466,15 @@ fn temporal_text(input: &str, name: &str, format: Format) -> io::Result<String> 
     } else {
         let (date, time) = input.split_once(['T', ' ']).ok_or_else(bad)?;
         validate_date(date)?;
+        // The suite runs in UTC. Strip only a zero offset from TIMESTAMP.
+        // TIMESTAMP_NTZ must stay zone-free.
+        let time = if name == "timestamp" {
+            time.strip_suffix('Z')
+                .or_else(|| time.strip_suffix("+00:00"))
+                .unwrap_or(time)
+        } else {
+            time
+        };
         output.push_str(date);
         output.push(if format == Format::Typed { 'T' } else { ' ' });
         (time, 9)

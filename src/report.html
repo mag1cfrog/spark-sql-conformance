@@ -99,6 +99,10 @@ if (comparison) {
         c.unchanged_failures + " unchanged failures.");
 }
 const cases = suites.flatMap(s => {
+    if (!s.cases.length) {
+        add(el("rules"), "p", s.name + " includes summary counts only. Use SuiteReport::check to retain query details.");
+        return [];
+    }
     el("suite").add(new Option(s.name, s.name));
     if (s.setup_failures?.length) {
         const group = add(el("rules"), "details", "");
