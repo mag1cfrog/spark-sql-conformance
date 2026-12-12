@@ -2,6 +2,7 @@
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
 mod baseline;
+mod coverage;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -11,6 +12,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
 use baseline::Baseline;
+use coverage::Coverage;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -54,6 +56,8 @@ struct SuiteReport {
     name: String,
     spark_version: String,
     suite_sha256: String,
+    #[serde(skip_deserializing)]
+    coverage: Coverage,
     #[serde(flatten)]
     report: Report,
 }
@@ -146,6 +150,7 @@ where
     let observations: Vec<Observation<E::Output>> = serde_json::from_slice(&output.stdout)?;
     let report = suite.check_batch(&observations, start, end)?;
     Ok(Some(SuiteReport {
+        coverage: Coverage::for_suite(&suite, &report),
         name: name.into(),
         spark_version: suite.spark_version,
         suite_sha256,
@@ -268,14 +273,14 @@ fn main() -> ExitCode {
     if reports.is_empty() {
         return run_error("no cases matched the selection", json);
     }
+    let coverage = Coverage::combine(&reports);
     let summary = Summary::from_reports(reports.iter().map(|s| &s.report));
     let comparison = match baseline.as_ref().map(|b| b.compare(&reports)).transpose() {
         Ok(diff) => diff,
         Err(error) => return run_error(&error, json),
     };
     if json {
-        let mut output =
-            json!({"report_version":REPORT_VERSION, "summary":summary, "suites":reports});
+        let mut output = json!({"report_version":REPORT_VERSION, "summary":summary, "coverage":coverage, "suites":reports});
         if let Some(diff) = &comparison {
             output["comparison"] = json!(diff);
         }
@@ -305,6 +310,7 @@ fn main() -> ExitCode {
                 summary.passed, summary.total
             );
         }
+        coverage.print();
         if summary.passed != summary.total {
             println!(
                 "Value mismatch: {}  Type mismatch: {}  Error mismatch: {}  Unsupported: {}  Runner error: {}",

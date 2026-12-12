@@ -25,7 +25,9 @@ def adapter(mode):
     reply = []
     for case in batch["cases"]:
         entry = {"id": case["id"], "ansi": case["ansi"]}
-        if mode == "broken":
+        if mode == "sql_error" and case["id"] == "try_element_at.sql#1":
+            entry["error"] = "INVALID_INDEX_OF_ZERO"
+        elif mode == "broken":
             entry["runner_error"] = "timeout"
         elif mode == "changed" and case["ansi"]:
             entry["error"] = "OTHER_CONDITION"
@@ -63,10 +65,26 @@ class Cli(unittest.TestCase):
         total = sum(s["summary"]["total"] for s in report["suites"])
         self.assertEqual(report["summary"]["total"], total)
         self.assertEqual(report["summary"]["passed"], 2)
+        self.assertEqual(report["coverage"], {
+            "expected_rows": {"passed": 2, "total": 4420},
+            "expected_sql_error": {"passed": 0, "total": 999},
+        })
+        self.assertEqual(report["suites"][1]["coverage"]["expected_sql_error"]["total"], 184)
         self.assertEqual(report["summary"]["unsupported"], total - 2)
         self.assertAlmostEqual(report["summary"]["compatibility_percent"], 200 / total)
         self.assertEqual(report["suites"][0]["failures"][0]["kind"], "unsupported")
         self.assertIn("diagnostics", result.stderr)
+
+    def test_matching_sql_error_has_its_own_count(self):
+        result = self.run_cli("run", "--case", "try_element_at.sql#1", "--format", "json",
+                              "--", mode="sql_error")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["coverage"], {
+            "expected_rows": {"passed": 0, "total": 0},
+            "expected_sql_error": {"passed": 1, "total": 1},
+        })
+        self.assertEqual(report["suites"][0]["coverage"], report["coverage"])
 
     def test_original_invocation_still_runs_registered_only(self):
         result = self.run_cli()

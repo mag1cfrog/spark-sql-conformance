@@ -18,7 +18,9 @@ spark-sql-conformance reference --format json > reference.json
 
 The binary includes the PySpark script and all three suites. Once installed,
 you can run it outside the checkout. A full reference run should pass all
-5,419 executions, including cases where Spark raises the expected SQL error.
+5,419 executions. Of these, 4,420 expect rows and 999 expect a specific SQL
+error. Some examples share the same SQL or run twice under different ANSI
+settings. The three suites contain 3,925 distinct SQL statements.
 
 | Suite | Executions | What the suite checks |
 | --- | ---: | --- |
@@ -167,9 +169,11 @@ These are examples of individual observations across the suites.
 ## Read the report
 
 `--format json` writes one object to stdout with `report_version`, a
-combined `summary` and a `suites` array. Each suite includes its name, Spark
-version, `suite_sha256`, summary and failures in query order. Each failure records `id`,
-`ansi`, `kind` and `reason`.
+combined `summary`, `coverage` and a `suites` array. Each suite includes its
+name, Spark version, `suite_sha256`, summary, coverage and failures in query
+order. Each failure records `id`, `ansi`, `kind` and `reason`. Coverage gives
+the number passed and the total for `expected_rows` and `expected_sql_error`
+separately.
 
 `compatibility_percent` is 100 times the number of passes divided by the
 number of executions. Each failed case counts once as `value_mismatch`,

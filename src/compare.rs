@@ -14,6 +14,11 @@ pub(crate) type Difference = (FailureKind, String);
 pub trait Expectation: Debug + Sized {
     type Output: Debug;
 
+    /// Whether Spark returned a SQL error for this case.
+    fn expects_error(&self) -> bool {
+        false
+    }
+
     fn agrees(
         case: &Case<Self>,
         actual: &Outcome<Self::Output>,
@@ -137,6 +142,10 @@ impl Expectation for QueryResult {
 impl Expectation for Outcome<QueryResult> {
     type Output = QueryResult;
 
+    fn expects_error(&self) -> bool {
+        matches!(self, Self::Failure { .. })
+    }
+
     fn difference(case: &Case<Self>, actual: &Self, _: Option<[u64; 2]>) -> Option<Difference> {
         compare(&case.expected, actual, named)
     }
@@ -144,6 +153,10 @@ impl Expectation for Outcome<QueryResult> {
 
 impl Expectation for Outcome<TypedRows> {
     type Output = TypedRows;
+
+    fn expects_error(&self) -> bool {
+        matches!(self, Self::Failure { .. })
+    }
 
     fn difference(
         case: &Case<Self>,
