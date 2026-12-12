@@ -1,24 +1,24 @@
 //! Spark SQL queries and answers captured from Apache Spark 4.2.0.
 //!
-//! Set the session time zone, register the tables, then apply each case's ANSI
-//! setting before executing its SQL. Compare the executed result to `case.expected`.
+//! Use [Suite::run] or [Suite::run_async] with an existing session. Configure
+//! the time zone and register the inputs before the run. The callback gets
+//! the SQL, case ID and ANSI setting. The library checks each answer.
 //!
 //! ```
-//! use spark_sql_conformance::{QueryResult, registered_queries};
+//! use spark_sql_conformance::{Outcome, Query, QueryResult, registered_queries};
+//! use std::error::Error;
 //!
 //! fn check(
 //!     mut register_view: impl FnMut(&str, &str),
-//!     mut execute: impl FnMut(&str, bool) -> QueryResult,
-//! ) -> serde_json::Result<()> {
+//!     execute: impl FnMut(Query<'_>) -> Result<Outcome<QueryResult>, Box<dyn Error>>,
+//! ) -> Result<(), Box<dyn Error>> {
 //!     let suite = registered_queries()?;
 //!     assert_eq!(suite.timezone, "UTC"); // Use a UTC session.
 //!     for (name, sql) in &suite.tables {
 //!         register_view(name, sql);
 //!     }
-//!     for case in suite.cases {
-//!         let actual = execute(&case.sql, case.ansi);
-//!         assert_eq!(actual, case.expected, "{} ANSI={}", case.id, case.ansi);
-//!     }
+//!     let report = suite.run(execute)?;
+//!     assert!(report.is_success(), "{:?}", report.failures());
 //!     Ok(())
 //! }
 //! ```
@@ -69,8 +69,10 @@
 //! ```
 
 mod documented;
+mod runner;
 
-pub use documented::{Outcome, TypedRows, documented_examples};
+pub use documented::{TypedRows, documented_examples};
+pub use runner::{Expectation, Failure, Observation, Outcome, Query, Report};
 
 use std::collections::BTreeMap;
 

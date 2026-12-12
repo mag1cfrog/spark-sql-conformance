@@ -1,12 +1,11 @@
-"""Run the same SQL against the logical input rows of the two DAR Delta fixtures."""
+"""Capture Spark answers for queries over the customers and active views."""
 import json
 from pathlib import Path
 
 from pyspark.sql import SparkSession
 
 
-# new_with_partition_truth_table and new_with_two_files_and_deletion_vector([1]).
-# The second row in file A is deleted. The input checks cover both views.
+# The input queries check all nine customers and the three active IDs.
 CUSTOMERS = """
 SELECT * FROM VALUES (1,NULL,NULL), (2,'a',NULL), (3,'z',NULL),
     (4,NULL,'us-west'), (5,'a','us-west'), (6,'z','us-west'),
