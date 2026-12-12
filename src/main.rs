@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use spark_sql_conformance::{
     Case, Expectation, Observation, Report, Suite, Summary, apache_queries, documented_examples,
     registered_queries,
@@ -29,10 +30,26 @@ fn request<T>(suite: &Suite<T>, name: &str) -> Value {
     batch
 }
 
+// Compute this separately from the executor request. Expected answers must
+// affect baseline identity without being sent to the engine.
+fn suite_sha256<T: Serialize>(suite: &Suite<T>) -> serde_json::Result<String> {
+    let cases = suite
+        .cases
+        .iter()
+        .map(|case| (case.query(), &case.expected))
+        .collect::<Vec<_>>();
+    let mut data =
+        serde_json::to_value((&suite.spark_version, &suite.timezone, &suite.tables, cases))?;
+    data.sort_all_objects();
+    let digest = Sha256::digest(serde_json::to_vec(&data)?);
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 #[derive(Serialize)]
 struct SuiteReport {
     name: &'static str,
     spark_version: String,
+    suite_sha256: String,
     #[serde(flatten)]
     report: Report,
 }
@@ -86,7 +103,7 @@ impl Filter {
     }
 }
 
-fn run<E: Expectation>(
+fn run<E: Expectation + Serialize>(
     executor: &Executor,
     name: &'static str,
     mut suite: Suite<E>,
@@ -99,6 +116,7 @@ where
     if suite.cases.is_empty() {
         return Ok(None);
     }
+    let suite_sha256 = suite_sha256(&suite)?;
     let input = serde_json::to_vec(&request(&suite, name))?;
     let mut command = executor.command(&suite.spark_version);
     let start = SystemTime::now();
@@ -122,6 +140,7 @@ where
     Ok(Some(SuiteReport {
         name,
         spark_version: suite.spark_version,
+        suite_sha256,
         report,
     }))
 }
@@ -310,6 +329,25 @@ mod tests {
             args.last()
                 .is_some_and(|a| *a == include_str!("../adapters/run_pyspark.py"))
         );
+    }
+
+    #[test]
+    fn fingerprints_cover_answers_inputs_and_selection() -> serde_json::Result<()> {
+        let mut suite = registered_queries()?;
+        let full = suite_sha256(&suite)?;
+        assert_eq!(full.len(), 64);
+        assert_eq!(full, suite_sha256(&registered_queries()?)?);
+        suite.cases.pop();
+        let subset = suite_sha256(&suite)?;
+        assert_ne!(full, subset);
+        let input = request(&suite, "registered");
+        suite.cases[0].expected.rows.clear();
+        assert_ne!(subset, suite_sha256(&suite)?);
+        assert_eq!(input, request(&suite, "registered"));
+        let changed = suite_sha256(&suite)?;
+        suite.tables.clear();
+        assert_ne!(changed, suite_sha256(&suite)?);
+        Ok(())
     }
 
     #[test]
