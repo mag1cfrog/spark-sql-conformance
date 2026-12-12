@@ -1,8 +1,8 @@
 spark-sql-conformance
 
-fixtures/documented.json includes SQL adapted from Apache Spark 4.2.0's
-built-in function examples, additional calls and results captured with
-that Spark release.
+fixtures/documented-queries.json and fixtures/documented.json include SQL
+adapted from Apache Spark 4.2.0's built-in function examples and additional
+calls. The expected results were captured with that Spark release.
 
 fixtures/apache.json contains SQL and expected results converted from the
 Apache Spark v4.2.0 SQLQueryTestSuite inputs and golden files. The conversion

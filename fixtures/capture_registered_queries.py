@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["pyspark==4.2.0"]
+# ///
 """Capture Spark answers for queries over the customers and active views."""
 import json
 from pathlib import Path
