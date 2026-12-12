@@ -10,6 +10,15 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def apache_counts():
+    fixtures = ROOT / "fixtures"
+    files = (fixtures / "apache-files.txt").read_text(encoding="utf-8").splitlines()
+    inventory = json.loads((fixtures / "apache-inventory.json").read_text(encoding="utf-8"))["files"]
+    queries = sum(inventory[f]["blocks"] - len(inventory[f].get("setup", [])) for f in files)
+    errors = sum(inventory[f]["expected_errors"] for f in files)
+    return queries - errors, errors
+
+
 def adapter(mode):
     batch = json.load(sys.stdin)
     # Option-like arguments after the program must reach the child unchanged.
@@ -24,7 +33,7 @@ def adapter(mode):
 
     if mode == "rows_only":
         name = batch.get("suite", "registered")
-        assert len(batch["cases"]) == {"registered": 24, "documented": 2680, "apache": 1906}[name]
+        assert len(batch["cases"]) == {"registered": 24, "documented": 2680, "apache": apache_counts()[0]}[name]
     reply = []
     for case in batch["cases"]:
         entry = {"id": case["id"], "ansi": case["ansi"]}
@@ -76,9 +85,10 @@ class Cli(unittest.TestCase):
         total = sum(s["summary"]["total"] for s in report["suites"])
         self.assertEqual(report["summary"]["total"], total)
         self.assertEqual(report["summary"]["passed"], 2)
+        rows, errors = apache_counts()
         self.assertEqual(report["coverage"], {
-            "expected_rows": {"passed": 2, "total": 4610},
-            "expected_sql_error": {"passed": 0, "total": 1199},
+            "expected_rows": {"passed": 2, "total": 24 + 2680 + rows},
+            "expected_sql_error": {"passed": 0, "total": 184 + errors},
         })
         self.assertEqual(report["suites"][1]["coverage"]["expected_sql_error"]["total"], 184)
         self.assertEqual(report["summary"]["unsupported"], total - 2)
@@ -93,8 +103,9 @@ class Cli(unittest.TestCase):
             report = json.loads(result.stdout)
             self.assertEqual(report["profile"], profile)
             self.assertEqual(report["coverage"]["expected_sql_error"], {"passed": 0, "total": 0})
-            self.assertEqual(report["summary"]["total"], 4610)
-            self.assertEqual(report["summary"]["unsupported"], 4608)
+            total = 24 + 2680 + apache_counts()[0]
+            self.assertEqual(report["summary"]["total"], total)
+            self.assertEqual(report["summary"]["unsupported"], total - 2)
             self.assertNotIn("cases", report["suites"][0])
             empty = self.run_cli("run", "--case", "try_element_at.sql#1", "--profile", profile,
                                  "--format", "json", "--")

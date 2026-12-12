@@ -54,12 +54,15 @@ pub struct Case<T = QueryResult> {
     pub ansi: bool,
     /// SQL to submit unchanged.
     pub sql: String,
+    /// Apache golden rows may be permuted when the outer query has no ORDER BY.
+    #[serde(default)]
+    pub unordered: bool,
     /// Spark reference answer for this query and ANSI mode.
     #[serde(flatten)]
     pub expected: T,
 }
 
-/// Compare columns and rows in order, preserving duplicate rows.
+/// Compare columns in order and preserve duplicate rows.
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct QueryResult {
     /// Executed names and SQL types, excluding nullability and metadata.
@@ -69,12 +72,12 @@ pub struct QueryResult {
     pub rows: Vec<Vec<Option<String>>>,
 }
 
-/// One scalar output column.
+/// One output column.
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Column {
     /// User-visible name.
     pub name: String,
-    /// Spark JSON type name, e.g. "integer", "long" or "decimal(20,2)".
+    /// Spark JSON scalar name or array simple string, e.g. "integer" or "array<int>".
     #[serde(rename = "type")]
     pub data_type: String,
 }
@@ -117,25 +120,46 @@ mod tests {
             suite.tables,
             BTreeMap::from([("t".into(), "SELECT 1".into())])
         );
-        let mut files = BTreeMap::new();
+        let snapshot: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/apache-inventory.json"))?;
+        let mut ids = Vec::new();
+        let mut expected_errors = 0;
+        for file in include_str!("../fixtures/apache-files.txt").lines() {
+            let entry = &snapshot["files"][file];
+            expected_errors += entry["expected_errors"].as_u64().unwrap();
+            for i in 1..=entry["blocks"].as_u64().unwrap() {
+                if !entry["setup"]
+                    .as_array()
+                    .is_some_and(|setup| setup.contains(&i.into()))
+                {
+                    ids.push(format!("{file}#{i}"));
+                }
+            }
+        }
+        assert_eq!(ids.len(), suite.cases.len());
         let mut errors = 0;
-        for case in &suite.cases {
-            let (file, _) = case.id.split_once('#').unwrap_or_default();
-            // Most coercion files create view t in their first statement.
-            let has_view =
-                file.starts_with("typeCoercion/native/") && !file.ends_with("/arrayJoin.sql");
-            let index = files.entry(file).or_insert(usize::from(has_view));
-            assert!(case.sql.to_ascii_uppercase().starts_with("SELECT "));
-            *index += 1;
-            assert_eq!(case.id, format!("{file}#{index}"));
+        for (case, id) in suite.cases.iter().zip(ids) {
+            let verb = case
+                .sql
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_ascii_uppercase();
+            assert!(matches!(verb.as_str(), "SELECT" | "WITH" | "VALUES"));
+            assert_eq!(case.id, id);
             assert!(case.ansi);
             match &case.expected {
                 Outcome::Unsupported { .. } | Outcome::RunnerError { .. } => {
                     panic!("invalid reference outcome")
                 }
                 Outcome::Success { result } => {
-                    assert_eq!(result.rows.len(), 1);
-                    assert_eq!(result.rows[0].len(), result.schema.len());
+                    assert!(!result.schema.is_empty());
+                    assert!(
+                        result
+                            .rows
+                            .iter()
+                            .all(|row| row.len() == result.schema.len())
+                    );
                 }
                 Outcome::Failure { error, types } => {
                     assert!(!error.is_empty() && types.is_empty());
@@ -143,7 +167,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((files.len(), suite.cases.len(), errors), (24, 2921, 1015));
+        assert_eq!(errors, expected_errors);
         Ok(())
     }
 

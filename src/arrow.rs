@@ -25,7 +25,8 @@ use crate::{Column, Outcome, QueryResult, TypedRows};
 ///
 /// Both formats accept nulls, booleans, signed integers, floats, UTF-8 strings,
 /// binary data, Spark decimals with nonnegative scale, dates and microsecond
-/// timestamps. Dictionary columns use the value type. [TypedRows] also
+/// timestamps. [QueryResult] also accepts integer and timestamp arrays.
+/// Dictionary columns use the value type. [TypedRows] also
 /// accepts calendar intervals and nested lists, structs and maps. It preserves
 /// struct field names, Spark metadata and child nullability even if every
 /// row is null. Enable `arrow-variant` for Spark VARIANT buffers.
@@ -194,6 +195,15 @@ fn spark_type_name(ty: &DataType) -> Result<String, ArrowError> {
         Date32 => "date",
         Timestamp(TimeUnit::Microsecond, None) => "timestamp_ntz",
         Timestamp(TimeUnit::Microsecond, Some(_)) => "timestamp",
+        List(item)
+        | LargeList(item)
+        | ListView(item)
+        | LargeListView(item)
+        | FixedSizeList(item, _) => match spark_type_name(item.data_type())?.as_str() {
+            "integer" => "array<int>",
+            "timestamp" => "array<timestamp>",
+            _ => return Err(unsupported(ty)),
+        },
         _ => return Err(unsupported(ty)),
     }
     .into())
@@ -341,10 +351,10 @@ fn decimal<D: DecimalType>(array: &dyn Array, row: usize) -> Result<Value, Arrow
     Ok(text.into())
 }
 
-fn elements(values: ArrayRef, ty: &Value) -> Result<Value, ArrowError> {
-    let item = &ty["elementType"];
+fn elements(values: ArrayRef, logical: Option<&Value>) -> Result<Value, ArrowError> {
+    let item = logical.map(|ty| &ty["elementType"]);
     (0..values.len())
-        .map(|i| cell(values.as_ref(), i, Some(item)))
+        .map(|i| cell(values.as_ref(), i, item))
         .collect::<Result<Vec<_>, _>>()
         .map(Value::Array)
 }
@@ -395,11 +405,11 @@ fn cell(array: &dyn Array, row: usize, logical: Option<&Value>) -> Result<Value,
         Binary => STANDARD.encode(array.as_binary::<i32>().value(row)).into(),
         LargeBinary => STANDARD.encode(array.as_binary::<i64>().value(row)).into(),
         BinaryView => STANDARD.encode(array.as_binary_view().value(row)).into(),
-        List(_) => return elements(array.as_list::<i32>().value(row), ty),
-        LargeList(_) => return elements(array.as_list::<i64>().value(row), ty),
-        ListView(_) => return elements(array.as_list_view::<i32>().value(row), ty),
-        LargeListView(_) => return elements(array.as_list_view::<i64>().value(row), ty),
-        FixedSizeList(_, _) => return elements(array.as_fixed_size_list().value(row), ty),
+        List(_) => return elements(array.as_list::<i32>().value(row), logical),
+        LargeList(_) => return elements(array.as_list::<i64>().value(row), logical),
+        ListView(_) => return elements(array.as_list_view::<i32>().value(row), logical),
+        LargeListView(_) => return elements(array.as_list_view::<i64>().value(row), logical),
+        FixedSizeList(_, _) => return elements(array.as_fixed_size_list().value(row), logical),
         #[cfg(feature = "arrow-variant")]
         Struct(_) if ty == "variant" => return variant::value(array.as_struct(), row),
         Struct(_) => Value::Array(

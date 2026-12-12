@@ -3,7 +3,9 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use arrow_array::builder::{DurationMicrosecondBuilder, Int32Builder, ListBuilder, MapBuilder};
+use arrow_array::builder::{
+    DurationMicrosecondBuilder, Int32Builder, ListBuilder, MapBuilder, TimestampMicrosecondBuilder,
+};
 use arrow_array::types::{Int8Type, Int32Type};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
@@ -294,6 +296,9 @@ fn list_encodings_keep_element_order_and_nulls() -> TestResult {
     ];
     for array in arrays {
         let batch = RecordBatch::try_from_iter([("items", array)])?;
+        let text = QueryResult::from_arrow(&batch.schema(), std::slice::from_ref(&batch))?;
+        assert_eq!(text.schema[0].data_type, "array<int>");
+        assert_eq!(text.rows[0][0].as_deref(), Some("[2,null,1]"));
         let result = TypedRows::from_arrow(&batch.schema(), &[batch])?;
         assert_eq!(
             result.types,
@@ -301,6 +306,27 @@ fn list_encodings_keep_element_order_and_nulls() -> TestResult {
         );
         assert_eq!(json!(result.rows), json!([[[2, null, 1]]]));
     }
+    Ok(())
+}
+
+#[test]
+fn apache_timestamp_arrays_use_utc_text_and_preserve_nulls() -> TestResult {
+    let mut list = ListBuilder::new(TimestampMicrosecondBuilder::new().with_timezone("UTC"));
+    list.values().append_value(0);
+    list.values().append_null();
+    list.values().append_value(12);
+    list.append(true);
+    list.append_null();
+    list.append(true);
+    let batch = RecordBatch::try_from_iter([("items", Arc::new(list.finish()) as ArrayRef)])?;
+    let result = QueryResult::from_arrow(&batch.schema(), &[batch])?;
+    assert_eq!(result.schema[0].data_type, "array<timestamp>");
+    assert_eq!(
+        result.rows[0][0].as_deref(),
+        Some(r#"["1970-01-01 00:00:00",null,"1970-01-01 00:00:00.000012"]"#)
+    );
+    assert_eq!(result.rows[1][0], None);
+    assert_eq!(result.rows[2][0].as_deref(), Some("[]"));
     Ok(())
 }
 

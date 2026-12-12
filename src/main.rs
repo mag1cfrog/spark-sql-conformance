@@ -46,6 +46,11 @@ fn suite_sha256<T: Serialize>(suite: &Suite<T>, profile: Profile) -> serde_json:
         .collect::<Vec<_>>();
     let mut data =
         serde_json::to_value((&suite.spark_version, &suite.timezone, &suite.tables, cases))?;
+    // Keep the legacy hash when every case still requires ordered rows.
+    if suite.cases.iter().any(|case| case.unordered) {
+        let flags: Vec<_> = suite.cases.iter().map(|case| case.unordered).collect();
+        data = json!([flags, data]);
+    }
     // Keep pre-profile full baselines valid. Older checkers must also reject
     // a data or schema baseline even for a selection with no error cases.
     if profile != Profile::Full {
@@ -459,6 +464,10 @@ mod tests {
         let subset = suite_sha256(&suite, Profile::Full)?;
         assert_ne!(full, subset);
         let input = request(&suite, "registered");
+        suite.cases[0].unordered = true;
+        assert_ne!(subset, suite_sha256(&suite, Profile::Full)?);
+        assert_eq!(input, request(&suite, "registered"));
+        suite.cases[0].unordered = false;
         suite.cases[0].expected.rows.clear();
         assert_ne!(subset, suite_sha256(&suite, Profile::Full)?);
         assert_eq!(input, request(&suite, "registered"));

@@ -122,11 +122,31 @@ pub(crate) fn rows<T: PartialEq + Serialize>(
     Some((FailureKind::ValueMismatch, reason))
 }
 
-fn named(expected: &QueryResult, actual: &QueryResult) -> Option<Difference> {
-    columns(&expected.schema, &actual.schema).or_else(|| rows(&expected.rows, &actual.rows))
+fn result_rows(
+    expected: &QueryResult,
+    actual: &QueryResult,
+    unordered: bool,
+) -> Option<Difference> {
+    if unordered && expected.rows.len() == actual.rows.len() && expected.rows != actual.rows {
+        // Sort whole rows. Duplicates and the order inside array cells matter.
+        let mut left = expected.rows.clone();
+        let mut right = actual.rows.clone();
+        left.sort_unstable();
+        right.sort_unstable();
+        return rows(&left, &right);
+    }
+    rows(&expected.rows, &actual.rows)
 }
 
-fn by_position(expected: &QueryResult, actual: &QueryResult) -> Option<Difference> {
+fn named(expected: &QueryResult, actual: &QueryResult, unordered: bool) -> Option<Difference> {
+    columns(&expected.schema, &actual.schema).or_else(|| result_rows(expected, actual, unordered))
+}
+
+fn by_position(
+    expected: &QueryResult,
+    actual: &QueryResult,
+    unordered: bool,
+) -> Option<Difference> {
     if expected.schema.len() != actual.schema.len() {
         return columns(&expected.schema, &actual.schema);
     }
@@ -143,7 +163,7 @@ fn by_position(expected: &QueryResult, actual: &QueryResult) -> Option<Differenc
             ));
         }
     }
-    rows(&expected.rows, &actual.rows)
+    result_rows(expected, actual, unordered)
 }
 
 fn compare_success<T>(
@@ -196,7 +216,7 @@ impl Expectation for QueryResult {
         actual: &Outcome<QueryResult>,
         _: Option<[u64; 2]>,
     ) -> Option<Difference> {
-        compare_success(&case.expected, actual, named)
+        compare_success(&case.expected, actual, |a, b| named(a, b, case.unordered))
     }
 
     fn data_difference(
@@ -204,7 +224,9 @@ impl Expectation for QueryResult {
         actual: &Outcome<QueryResult>,
         _: Option<[u64; 2]>,
     ) -> Option<Difference> {
-        compare_success(&case.expected, actual, by_position)
+        compare_success(&case.expected, actual, |a, b| {
+            by_position(a, b, case.unordered)
+        })
     }
 }
 
@@ -216,7 +238,7 @@ impl Expectation for Outcome<QueryResult> {
     }
 
     fn difference(case: &Case<Self>, actual: &Self, _: Option<[u64; 2]>) -> Option<Difference> {
-        compare(&case.expected, actual, named)
+        compare(&case.expected, actual, |a, b| named(a, b, case.unordered))
     }
 
     fn data_difference(
@@ -224,7 +246,9 @@ impl Expectation for Outcome<QueryResult> {
         actual: &Outcome<QueryResult>,
         _: Option<[u64; 2]>,
     ) -> Option<Difference> {
-        compare(&case.expected, actual, by_position)
+        compare(&case.expected, actual, |a, b| {
+            by_position(a, b, case.unordered)
+        })
     }
 }
 

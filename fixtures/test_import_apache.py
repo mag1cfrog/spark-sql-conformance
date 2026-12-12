@@ -1,8 +1,14 @@
 """Exercise the offline importer without a Spark installation or source tree."""
 
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
-from import_apache import HEADER, answer, convert
+from import_apache import HEADER, answer, convert, ordered, source_digest
 
 
 class GoldenImport(unittest.TestCase):
@@ -66,6 +72,81 @@ class GoldenImport(unittest.TestCase):
         with self.assertRaises(ValueError):
             answer("struct<>", "org.apache.spark.SparkRuntimeException\n{}")
 
+    def test_multiline_queries_keep_empty_and_duplicate_rows(self):
+        sql = "WITH t AS (\n  SELECT 'a;b' AS c\n)\nSELECT 1 FROM t"
+        source = f"--ONLY_IF spark\n{sql};\n-- comment\nVALUES (1), (1);"
+        golden = (HEADER + sql + "\n-- !query schema\nstruct<1:int>\n-- !query output\n"
+                  "\n\n\n-- !query\nVALUES (1), (1)\n-- !query schema\nstruct<col1:int>"
+                  "\n-- !query output\n1\n1\n")
+        first, second = convert("nested", source, golden)
+        self.assertEqual(first["sql"], sql)
+        self.assertEqual(first["result"]["rows"], [])
+        self.assertEqual(second["id"], "nested.sql#2")
+        self.assertEqual(second["result"]["rows"], [["1"], ["1"]])
+        self.assertTrue(second["unordered"])
+        with self.assertRaisesRegex(ValueError, "nested.sql#2"):
+            list(convert("nested", source.replace("(1),", "(2),"), golden))
+
+    def test_only_outer_order_by_requires_row_order(self):
+        sql = ("SELECT rank() OVER (ORDER BY x), 'order by', `order by`"
+               " FROM (SELECT * FROM t ORDER BY x) -- ORDER BY x\n")
+        self.assertFalse(ordered(sql))
+        self.assertTrue(ordered(sql + "ORDER /* key */ BY x"))
+        query = "SELECT * FROM VALUES 1, 2 ORDER BY 1 DESC"
+        golden = HEADER + query + "\n-- !query schema\nstruct<c:int>\n-- !query output\n2\n1\n"
+        case, = convert("sorted", query + ";", golden)
+        self.assertFalse(case.get("unordered", False))
+        self.assertEqual(case["result"]["rows"], [["2"], ["1"]])
+
+    def test_array_element_order_and_nulls(self):
+        result = answer("struct<i:array<int>,t:array<timestamp>,n:void>",
+                        "[2,null,-1]\t[1991-12-06 01:00:00.1,null]\tNULL\n[]\tNULL\tNULL")["result"]
+        self.assertEqual(result["rows"], [
+            ["[2,null,-1]", '["1991-12-06 01:00:00.100000",null]', None],
+            ["[]", None, None],
+        ])
+
+    def test_add_is_repeatable_and_rejects_a_partial_batch_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "import_apache.py"
+            shutil.copyfile(Path(__file__).with_name(script.name), script)
+            for directory in ("inputs", "results"):
+                (root / directory).mkdir()
+            selection = root / "apache-files.txt"
+            fixture = root / "apache.json"
+            selection.write_text("one.sql\n", encoding="utf-8")
+            files = {}
+            for name, value, typ in [("one", "1", "int"), ("two", "2", "int"), ("bad", "3", "map<int,int>")]:
+                source = f"SELECT {value};"
+                golden = (HEADER + f"SELECT {value}\n-- !query schema\nstruct<c:{typ}>"
+                          f"\n-- !query output\n{value}\n")
+                (root / "inputs" / f"{name}.sql").write_text(source, encoding="utf-8")
+                (root / "results" / f"{name}.sql.out").write_text(golden, encoding="utf-8")
+                files[name + ".sql"] = {"group": "standalone", "blocks": 1, "expected_errors": 0,
+                                        "sha256": source_digest(source, golden)}
+            (root / "apache-inventory.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+
+            def run(*args, code=0):
+                p = subprocess.run([sys.executable, "-B", script, root, *args], capture_output=True, text=True)
+                self.assertEqual(p.returncode, code, p.stderr)
+                return p.stderr
+
+            run()
+            original = fixture.read_bytes()
+            self.assertIn("bad.sql#1", run("--add", "two.sql", "bad.sql", code=2))
+            self.assertEqual(selection.read_text(encoding="utf-8"), "one.sql\n")
+            self.assertEqual(fixture.read_bytes(), original)
+            run("--add", "two.sql", "two.sql")
+            self.assertEqual(selection.read_text(encoding="utf-8"), "one.sql\ntwo.sql\n")
+            both = fixture.read_bytes()
+            self.assertEqual([c["id"] for c in json.loads(both)["cases"]], ["one.sql#1", "two.sql#1"])
+            run("--add", "two.sql")
+            run("--check")
+            self.assertEqual(fixture.read_bytes(), both)
+            (root / "inputs/two.sql").write_text("SELECT 3;", encoding="utf-8")
+            self.assertIn("differs", run("--check", code=2))
+
     def test_reject_unsupported_or_mismatched_files(self):
         golden = HEADER + "SELECT 1\n-- !query schema\nstruct<1:int>\n-- !query output\n1\n"
         for source in [
@@ -77,7 +158,10 @@ class GoldenImport(unittest.TestCase):
         ]:
             with self.subTest(source=source), self.assertRaises(ValueError):
                 list(convert("test", source, golden))
-        for schema, output in [("struct<a:array<int>>", "[1]"), ("struct<a:int>", "1\n2")]:
+        for schema, output in [
+            ("struct<a:array<string>>", "[x]"), ("struct<a:int>", "1\n2\t3"),
+            ("struct<a:array<int>>", "[x]"), ("struct<a:void>", "x"), ("struct<a:string>", ""),
+        ]:
             with self.subTest(schema=schema), self.assertRaises(ValueError):
                 answer(schema, output)
 

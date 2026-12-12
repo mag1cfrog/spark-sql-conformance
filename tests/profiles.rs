@@ -13,10 +13,15 @@ use spark_sql_conformance::{
 fn profiles_select_by_spark_outcome_before_execution() -> Result<(), Box<dyn Error>> {
     let suite = apache_queries()?;
     let docs = documented_examples()?;
+    let results = suite
+        .cases
+        .iter()
+        .filter(|c| matches!(c.expected, Outcome::Success { .. }))
+        .count();
     for (profile, apache, documented) in [
-        (Profile::Full, 2921, 2864),
-        (Profile::Data, 1906, 2680),
-        (Profile::Schema, 1906, 2680),
+        (Profile::Full, suite.cases.len(), 2864),
+        (Profile::Data, results, 2680),
+        (Profile::Schema, results, 2680),
     ] {
         assert_eq!(suite.with_profile(profile).cases().count(), apache);
         assert_eq!(docs.with_profile(profile).cases().count(), documented);
@@ -60,6 +65,40 @@ fn profiles_select_by_spark_outcome_before_execution() -> Result<(), Box<dyn Err
             .is_err()
     );
     assert_eq!(subset.cases.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn apache_rows_preserve_duplicates_and_nested_order_in_every_profile() -> Result<(), Box<dyn Error>>
+{
+    let mut suite = apache_queries()?;
+    suite.cases.retain(|c| c.id == "inline-table.sql#11");
+    assert_eq!(suite.cases.len(), 1);
+    assert!(suite.cases[0].unordered);
+    let check = |suite: &Suite<Outcome<QueryResult>>, profile, rows| -> Result<_, Box<dyn Error>> {
+        let reply = serde_json::from_value(json!({
+            "id":"inline-table.sql#11", "ansi":true,
+            "result":{"schema":[{"name":"a","type":"string"},{"name":"b","type":"array<int>"}],
+                      "rows":rows}
+        }))?;
+        Ok(suite
+            .with_profile(profile)
+            .check_batch(&[reply], UNIX_EPOCH, SystemTime::now())?
+            .passed())
+    };
+    let reversed = json!([["two", "[2,3]"], ["one", "[0,1]"]]);
+    for profile in [Profile::Full, Profile::Schema, Profile::Data] {
+        assert_eq!(check(&suite, profile, reversed.clone())?, 1);
+        for wrong in [
+            json!([["two", "[2,3]"], ["one", "[1,0]"]]),
+            json!([["one", "[0,1]"], ["one", "[0,1]"]]),
+            json!([["one", "[0,1]"], ["two", "[2,3]"], ["two", "[2,3]"]]),
+        ] {
+            assert_eq!(check(&suite, profile, wrong)?, 0);
+        }
+    }
+    suite.cases[0].unordered = false;
+    assert_eq!(check(&suite, Profile::Full, reversed)?, 0);
     Ok(())
 }
 

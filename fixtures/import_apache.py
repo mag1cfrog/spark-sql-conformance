@@ -8,39 +8,15 @@ from pathlib import Path
 import re
 
 TARGET = Path(__file__).with_name("apache.json")
-# Complete files in Spark's default ANSI profile. Each statement
-# fits on one line, and each success returns exactly one row of scalar values.
-FILES = (
-    "ceil-floor-with-scale-param",
-    "comparator",
-    "current_database_catalog",
-    "ilike",
-    "mask-functions",
-    "math",
-    "runtime-replaceable-edge-cases",
-    "try_element_at",
-    "url-functions",
-    "map",
-    "try_reflect",
-    "typeCoercion/native/arrayJoin",
-    "typeCoercion/native/binaryComparison",
-    "typeCoercion/native/booleanEquality",
-    "typeCoercion/native/decimalPrecision",
-    "typeCoercion/native/division",
-    "typeCoercion/native/inConversion",
-    "typeCoercion/native/promoteStrings",
-    "typeCoercion/native/windowFrameCoercion",
-    "datetime-formatting-invalid",
-    "datetime-parsing",
-    "typeCoercion/native/caseWhenCoercion",
-    "typeCoercion/native/dateTimeOperations",
-    "typeCoercion/native/ifCoercion",
-)
+SELECTION = TARGET.with_name("apache-files.txt")
+MANIFEST = TARGET.with_name("apache-inventory.json")
+IN_SCOPE = {"standalone", "static_inputs"}
+FILES = tuple(path.removesuffix(".sql") for path in SELECTION.read_text(encoding="utf-8").splitlines())
 TYPE_NAMES = {"tinyint": "byte", "smallint": "short", "int": "integer", "bigint": "long"}
 # Expressions in field names can contain commas, colons, tabs and newlines.
 FIELD = re.compile(
     r"(.+?):(boolean|tinyint|smallint|int|bigint|float|double|string|binary|date|timestamp"
-    r"|decimal\(\d+,\d+\))(?:,|$)",
+    r"|void|array<(?:int|timestamp)>|decimal\(\d+,\d+\))(?:,|$)",
     re.S,
 )
 # Preserve the original statement numbers when the first statement is
@@ -54,6 +30,30 @@ def scalar(cell, typ):
     # In these files NULL always denotes SQL null, including missing map keys.
     if cell == "NULL":
         return None
+    if typ == "void":
+        raise ValueError("expected NULL for a void column")
+    if typ.startswith("array<"):
+        # These two element types have no embedded delimiters. Spark prints
+        # nested nulls as null and timestamps without JSON quotes.
+        if not cell.startswith("[") or not cell.endswith("]"):
+            raise ValueError(f"invalid {typ} value")
+        items = []
+        elements = cell[1:-1].split(",") if cell != "[]" else ()
+        for item in elements:
+            if item == "null":
+                items.append(None)
+            elif typ == "array<int>" and re.fullmatch(r"-?\d+", item):
+                items.append(int(item))
+            elif typ == "array<timestamp>" and re.fullmatch(
+                r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?", item
+            ):
+                items.append(scalar(item, "timestamp"))
+            else:
+                raise ValueError(f"invalid {typ} element {item!r}")
+        return json.dumps(items, separators=(",", ":"))
+    if typ == "timestamp" and "." in cell:
+        whole, fraction = cell.rsplit(".", 1)
+        return whole + "." + fraction.ljust(6, "0") if fraction.strip("0") else whole
     if typ == "binary":
         # The selected coercion files cast ASCII strings to bytes. Spark's
         # golden text cannot recover arbitrary bytes after UTF-8 replacement.
@@ -65,91 +65,167 @@ def scalar(cell, typ):
 
 def answer(schema, output):
     if schema == "struct<>":
-        exception, details = output.split("\n", 1)
+        exception, _, details = output.partition("\n")
+        if not exception.startswith("org.apache.spark.") or not details.startswith("{"):
+            raise ValueError(f"missing Spark error condition for {exception}")
         condition = json.loads(details).get("errorClass")
-        if not exception.startswith("org.apache.spark.") or not isinstance(condition, str) or not condition:
+        if not isinstance(condition, str) or not condition:
             raise ValueError("missing Spark error condition")
         return {"error": condition}
 
-    if not schema.startswith("struct<") or not schema.endswith(">") or "\n" in output:
-        raise ValueError("expected a single row with a struct schema")
+    if not schema.startswith("struct<") or not schema.endswith(">"):
+        raise ValueError("expected a struct schema")
     fields = schema[7:-1]
     columns = []
     while fields:
         match = FIELD.match(fields)
         if not match:
-            raise ValueError(f"unsupported scalar schema {schema!r}")
+            raise ValueError(f"unsupported schema {schema!r}")
         name, typ = match.groups()
         columns.append({"name": name, "type": TYPE_NAMES.get(typ, typ)})
         fields = fields[match.end():]
-    cells = output.split("\t")
-    if len(cells) != len(columns):
-        raise ValueError("column count differs from golden row")
-    row = [scalar(cell, column["type"]) for cell, column in zip(cells, columns, strict=True)]
-    return {"result": {"schema": columns, "rows": [row]}}
+    if not output and len(columns) == 1 and columns[0]["type"] in ("string", "binary"):
+        raise ValueError("cannot distinguish zero rows from a single empty value")
+    rows = []
+    lines = output.split("\n") if output else ()
+    for line in lines:
+        cells = line.split("\t")
+        if len(cells) != len(columns):
+            raise ValueError("column count differs from golden row")
+        rows.append([scalar(cell, column["type"]) for cell, column in zip(cells, columns, strict=True)])
+    return {"result": {"schema": columns, "rows": rows}}
+
+
+# A window's ORDER BY, a subquery and a quoted expression do not impose
+# an order on the outer result. Only inspect multi-row successes.
+TOKEN = re.compile(
+    r"""--[^\n]*|/\*.*?\*/|'(?:\\.|''|[^'\\])*'|"(?:\\.|""|[^"\\])*"|`(?:``|[^`])*`|\w+|\S""",
+    re.S,
+)
+
+
+def ordered(query):
+    depth = 0
+    previous = None
+    for match in TOKEN.finditer(query):
+        token = match[0].lower()
+        if token.startswith(("--", "/*")):
+            continue
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif depth == 0 and previous == "order" and token == "by":
+            return True
+        previous = token
+    return False
 
 
 def convert(name, source, golden, tables=None):
-    queries = []
-    for line in source.splitlines():
-        line = line.strip()
-        if not line or line == "--" or line.startswith(("-- ", "--- ")):
-            continue
-        setup = not queries and tables is not None and line == VIEW + ";"
-        if not setup and (not line.upper().startswith("SELECT ") or not line.endswith(";")):
-            raise ValueError(f"{name} needs script or configuration support")
-        queries.append(line[:-1])
-
     if not golden.startswith(HEADER) or not golden.endswith("\n"):
         raise ValueError(f"invalid golden file for {name}")
-    blocks = golden[len(HEADER):-1].split("\n\n\n-- !query\n")
-    if len(blocks) != len(queries):
-        raise ValueError(f"query count mismatch for {name}")
-    for index, (sql, block) in enumerate(zip(queries, blocks, strict=True), 1):
-        case_id = f"{name}.sql#{index}"
-        query, result = block.split("\n-- !query schema\n")
-        if sql != query:
-            raise ValueError(f"input SQL disagrees with golden file at {case_id}")
-        schema, output = result.split("\n-- !query output\n")
-        if sql == VIEW:
-            if schema != "struct<>" or output or tables.get("t", VIEW_QUERY) != VIEW_QUERY:
-                raise ValueError(f"invalid input view at {case_id}")
-            tables["t"] = VIEW_QUERY
+    # The golden markers already delimit statements. Match each one against
+    # the input, preserving indentation and semicolons inside SQL literals.
+    lines = []
+    for line in source.split("\n"):
+        stripped = line.strip()
+        if stripped in ("--", "--ONLY_IF spark") or stripped.startswith(("-- ", "--- ")):
             continue
-        yield {"id": case_id, "ansi": True, "sql": sql, **answer(schema, output)}
+        if stripped.startswith("--"):
+            raise ValueError(f"{name} needs script or configuration support: {stripped}")
+        lines.append(line)
+    text = "\n".join(lines)
+    cursor = 0
+    blocks = golden[len(HEADER):-1].split("\n\n\n-- !query\n")
+    for index, block in enumerate(blocks, 1):
+        case_id = f"{name}.sql#{index}"
+        try:
+            sql, result = block.split("\n-- !query schema\n")
+            schema, output = result.split("\n-- !query output\n")
+            while cursor < len(text) and text[cursor].isspace():
+                cursor += 1
+            if not text.startswith(sql + ";", cursor):
+                raise ValueError("input SQL disagrees with golden file")
+            cursor += len(sql) + 1
+            if sql == VIEW and index == 1 and tables is not None:
+                if schema != "struct<>" or output or tables.get("t", VIEW_QUERY) != VIEW_QUERY:
+                    raise ValueError("invalid input view")
+                tables["t"] = VIEW_QUERY
+                continue
+            if not re.match(r"(?:select|with|values)\b", sql, re.I):
+                raise ValueError("expected a read-only query")
+            case = {"id": case_id, "ansi": True, "sql": sql, **answer(schema, output)}
+            if "result" in case and len(case["result"]["rows"]) > 1 and not ordered(sql):
+                case["unordered"] = True
+            yield case
+        except ValueError as exc:
+            raise ValueError(f"{case_id}: {exc}") from exc
+    if text[cursor:].strip():
+        raise ValueError(f"{name}.sql has input statements missing from the golden file")
 
 
 def source_digest(source, golden):
     return hashlib.sha256((source + "\0" + golden).encode()).hexdigest()
 
 
-def export(root):
+def export(root, files=FILES, inventory=None):
+    if inventory is None:
+        inventory = json.loads(MANIFEST.read_text(encoding="utf-8"))["files"]
+    if not files:
+        raise ValueError("empty Apache selection")
     cases = []
     hashes = {}
     tables = {}
-    for name in FILES:
+    for name in files:
+        entry = inventory.get(name + ".sql")
+        if not entry or entry["group"] not in IN_SCOPE or name in hashes:
+            raise ValueError(f"unknown, deferred or duplicate Apache file: {name}.sql")
         source = (root / "inputs" / f"{name}.sql").read_text(encoding="utf-8")
         result = root / "results" / f"{name}.sql.out"
         if result.with_suffix(".out.java21").exists():
             raise ValueError(f"{name} needs Java-specific golden selection")
         golden = result.read_text(encoding="utf-8")
         hashes[name] = source_digest(source, golden)
-        for case in convert(name, source, golden, tables):
-            cases.append(json.dumps(case, separators=(",", ":")))
+        if hashes[name] != entry["sha256"]:
+            raise ValueError(f"{name}.sql differs from the reviewed Spark snapshot")
+        imported = list(convert(name, source, golden, tables))
+        expected = [f"{name}.sql#{n}" for n in range(1, entry["blocks"] + 1)
+                    if n not in entry.get("setup", [])]
+        if (not expected or [c["id"] for c in imported] != expected
+                or sum("error" in c for c in imported) != entry["expected_errors"]):
+            raise ValueError(f"incomplete import of {name}.sql")
+        cases.extend(json.dumps(case, separators=(",", ":")) for case in imported)
     header = {"spark_version": "4.2.0", "timezone": "UTC", "tables": tables, "source_sha256": hashes}
     # Keep each query on a single line for review.
     prefix = json.dumps(header, indent=2).removesuffix("\n}")
     return prefix + ',\n  "cases": [\n    ' + ",\n    ".join(cases) + "\n  ]\n}\n"
 
 
-if __name__ == "__main__":
+def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("sql_tests", type=Path, help="Spark sql/core/src/test/resources/sql-tests")
-    cli.add_argument("--check", action="store_true")
+    action = cli.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true", help="verify the packaged suite without writing")
+    action.add_argument("--add", nargs="+", metavar="FILE.sql",
+                        help="append complete files from the 0.1 inventory and regenerate the suite")
     args = cli.parse_args()
-    fixture = export(args.sql_tests)
+    files = FILES
+    if args.add:
+        additions = (path.removesuffix(".sql") for path in args.add)
+        files += tuple(dict.fromkeys(name for name in additions if name not in FILES))
+    try:
+        fixture = export(args.sql_tests, files)
+    except (OSError, ValueError) as exc:
+        cli.error(str(exc))
     if args.check:
         if TARGET.read_text(encoding="utf-8") != fixture:
             raise SystemExit("Packaged answers differ from the supplied Spark sources")
     else:
         TARGET.write_text(fixture, encoding="utf-8")
+        if files != FILES:
+            SELECTION.write_text("".join(f"{name}.sql\n" for name in files), encoding="utf-8")
+        print(f"Imported {len(files)} complete files, {len(json.loads(fixture)['cases'])} queries")
+
+
+if __name__ == "__main__":
+    main()

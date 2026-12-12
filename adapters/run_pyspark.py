@@ -73,6 +73,8 @@ def scalar_text(cell):
         return "true" if cell else "false"
     if isinstance(cell, (bytes, bytearray)):
         return base64.b64encode(cell).decode("ascii")
+    if isinstance(cell, list):
+        return json.dumps(cell, default=scalar_text, separators=(",", ":"))
     return None if cell is None else str(cell)
 
 
@@ -108,10 +110,11 @@ def evaluate(spark, sql, documented):
                 "result": {"types": types, "rows": rows},
                 "window_us": [start, time.time_ns() // 1000],
             }
-        schema = [
-            {"name": field.name, "type": field.dataType.jsonValue()}
-            for field in frame.schema
-        ]
+        schema = []
+        for field in frame.schema:
+            typ = field.dataType
+            name = typ.simpleString() if isinstance(typ, ArrayType) else typ.jsonValue()
+            schema.append({"name": field.name, "type": name})
         rows = list(text_rows(frame, schema))
         return {"result": {"schema": schema, "rows": rows}}
     except PySparkException as exc:

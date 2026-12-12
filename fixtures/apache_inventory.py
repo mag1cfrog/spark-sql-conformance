@@ -8,12 +8,10 @@ from pathlib import Path
 import re
 import sys
 
-from import_apache import FILES, TARGET, export, source_digest
+from import_apache import FILES, IN_SCOPE, MANIFEST, TARGET, export, source_digest
 
-MANIFEST = Path(__file__).with_name("apache-inventory.json")
 VERSION = "4.2.0"
 SOURCE = f"https://github.com/apache/spark/tree/v{VERSION}/sql/core/src/test/resources/sql-tests"
-IN_SCOPE = {"standalone", "static_inputs"}
 REASONS = {
     "standalone": "Independent read-only statements",
     "static_inputs": "Read-only statements over file-local sample views",
@@ -282,7 +280,7 @@ def main():
             snapshot = scan(root)
             if args.check and render(snapshot) != MANIFEST.read_text(encoding="utf-8"):
                 raise ValueError("Spark inventory differs from the reviewed snapshot")
-            if export(root) != fixture:
+            if export(root, inventory=snapshot["files"]) != fixture:
                 raise ValueError("packaged cases differ from the Spark sources")
         else:
             snapshot = json.loads(MANIFEST.read_text(encoding="utf-8"))

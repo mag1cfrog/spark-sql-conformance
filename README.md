@@ -19,15 +19,15 @@ spark-sql-conformance reference --format json > reference.json
 
 The binary includes the PySpark script and all three suites. Once installed,
 you can run it outside the checkout. A full reference run should pass all
-5,809 executions. Of these, 4,610 expect rows and 1,199 expect a specific SQL
+5,886 executions. Of these, 4,665 expect rows and 1,221 expect a specific SQL
 error. Some examples share the same SQL or run twice under different ANSI
-settings. The three suites contain 4,315 distinct SQL statements.
+settings. The three suites contain 4,392 distinct SQL statements.
 
 | Suite | Executions | What the suite checks |
 | --- | ---: | --- |
 | `registered` | 24 | 12 queries over two input tables, with ANSI mode off and on |
 | `documented` | 2,864 | 1,432 documented examples in both ANSI modes |
-| `apache` | 2,921 | Queries from 24 Apache Spark golden files, with ANSI mode on |
+| `apache` | 2,998 | Queries from 28 Apache Spark golden files, with ANSI mode on |
 
 Both `reference` and `run` default to `--suite all`. The documented examples
 include Spark's built-in function examples and extra calls for aliases,
@@ -63,9 +63,9 @@ by name. Both `run` and `reference` accept `--profile` and default to `full`.
 
 | Profile | Executions across all suites | What must match |
 | --- | ---: | --- |
-| `data` | 4,610 | Column count, types in column order and row contents |
-| `schema` | 4,610 | Everything in `data` plus recorded top-level column names |
-| `full` | 5,809 | Everything in `schema` plus Spark's expected SQL errors |
+| `data` | 4,665 | Column count, types in column order and row contents |
+| `schema` | 4,665 | Everything in `data` plus recorded top-level column names |
+| `full` | 5,886 | Everything in `schema` plus Spark's expected SQL errors |
 
 ```sh
 spark-sql-conformance run --profile data --format html -- ./my-engine > data.html
@@ -130,8 +130,8 @@ use spark_sql_conformance::{Profile, apache_queries};
 let suite = apache_queries()?;
 let data = suite.with_profile(Profile::Data);
 let queries: Vec<_> = data.cases().map(|case| case.query()).collect();
-assert_eq!(queries.len(), 1906);
-assert_eq!(suite.cases.len(), 2921);
+assert!(!queries.is_empty());
+assert!(queries.len() < suite.cases.len());
 # Ok::<(), serde_json::Error>(())
 ```
 
@@ -191,12 +191,16 @@ SQL. The `registered` request omits `suite` and provides two tables. The
 
 ### Encode results
 
-- For `registered` and `apache`, return column names and Spark type names
-  in order. Keep row order. Encode non-null cells as text, including decimal
-  scale and lowercase booleans. Encode binary data as base64 and dates as
-  `YYYY-MM-DD`. Use UTC for timestamps, with a space between date and time
+- For `registered` and `apache`, return columns and rows in execution order.
+  The checker accepts any row order for Apache queries without an outer
+  `ORDER BY`. It always counts duplicates. Encode non-null cells as text,
+  including decimal scale and lowercase booleans. Use base64 for binary data
+  and `YYYY-MM-DD` for dates. Use UTC for timestamps, with a space between date and time
   and six fractional digits when microseconds are nonzero. Use JSON `null`
-  for SQL NULL.
+  for SQL NULL. For `array<int>` and `array<timestamp>`, the cell is a
+  compact JSON string such as `"[2,null,1]"`. Keep array elements in order.
+  Write timestamp elements as quoted UTC strings in the same format as
+  scalar timestamps.
 - For `documented`, return Spark JSON types in column order. The checker
   compares rows without regard to order and counts duplicates. Keep
   integers and booleans as JSON values. Encode decimals as strings, floats
@@ -287,6 +291,32 @@ The command exits with code 1 for any regression, changed failure kind or
 current runner error. It exits with code 0 if all remaining failures match
 the baseline. Text output omits repeated known failures. The `reference`
 command requires every selected case to pass.
+
+## Import Apache golden files
+
+Set `SPARK_SRC` to a Spark v4.2.0 checkout. From this crate's directory,
+pass paths relative to `sql-tests/inputs` to `--add`. You can repeat this
+example to reproduce the four files already in the suite.
+
+```sh
+sql_tests="$SPARK_SRC/sql/core/src/test/resources/sql-tests"
+python3 -B fixtures/import_apache.py "$sql_tests" --add \
+  null-propagation.sql window-with-aggregates.sql cte-nested.sql inline-table.sql
+python3 -B fixtures/import_apache.py "$sql_tests" --check
+cargo run --locked -- reference --suite apache
+```
+
+The importer reads each SQL input and its matching `.sql.out` file. It
+checks both against the reviewed hashes and matches every statement in
+sequence. It never runs SQL. If any file fails conversion, the batch stops
+before writing. For example, an empty output for a single string column
+could mean zero rows or one empty string. The importer reports that case
+for review.
+
+Review `fixtures/apache-files.txt` and `fixtures/apache.json` together.
+Each path appears once. Running the importer without flags rebuilds the
+fixture from the list. The last command above rebuilds the Rust CLI with
+the new fixture and runs it against PySpark 4.2.0.
 
 ## Track Apache imports for 0.1
 
