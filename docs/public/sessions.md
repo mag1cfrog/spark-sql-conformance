@@ -11,6 +11,58 @@ covers the CLI and [test suites](https://mag1cfrog.github.io/spark-sql-conforman
 cargo add --dev spark-sql-conformance serde_json
 ```
 
+## Run all three collections
+
+`SparkSuite::all()` sends each query to the same callback. This example
+checks the rows and types of queries that Spark ran successfully.
+Use `Profile::Full` to include column names and expected SQL errors.
+
+```rust
+use spark_sql_conformance::{ExecutionError, Profile, SparkSuite, SqlResult, View};
+use std::io;
+
+trait Session {
+    async fn reset(&mut self, ansi: bool, timezone: &str, tables: &[View]) -> io::Result<()>;
+    async fn query(&mut self, sql: &str) -> Result<SqlResult, String>;
+}
+
+async fn check(session: &mut impl Session) -> io::Result<()> {
+    let report = SparkSuite::all()
+        .with_profile(Profile::Data)
+        .run_async(async |case| {
+            if case.reset_session() {
+                session.reset(case.ansi(), case.timezone(), case.tables())
+                    .await.map_err(ExecutionError::setup)?;
+            }
+            session.query(case.sql()).await.map_err(ExecutionError::sql)
+        }).await?;
+    report.print_summary();
+    report.write_json("baseline.json")?;
+    report.write_html("report.html")
+}
+```
+
+The trait describes the session in this example. You can call your
+engine directly inside the closure. For a synchronous engine use `run`.
+For Arrow batches, return `Ok(arrow_result!(arrow_ipc, schema, batches)?)`.
+For other engines, return `SqlResult` with the
+[same names, types and rows as the CLI](https://mag1cfrog.github.io/spark-sql-conformance/protocol/).
+
+On reset, clear the old views, apply ANSI mode and the time zone, then
+register each view in order. A setup failure blocks the remaining cases
+that share those inputs. All blocked cases count as failures. Read
+`case.sql()` just before execution. That starts the clock check. Call
+`case.finish_query()` after collecting rows to exclude conversion time.
+
+Only `ExecutionError::sql` and `ExecutionError::condition` can match a
+Spark error. Use `condition("DIVIDE_BY_ZERO", error)` when the engine
+exposes a structured equivalent. The report keeps the original message.
+Pass planned Spark types with `with_types` for documented queries that
+failed after planning.
+
+To reproduce one failure, add `.with_case("empty_rollup").with_ansi(true)`
+before `run_async`. An empty selection returns an error.
+
 ## Run the registered queries
 
 This helper takes a mutable reference to your UTC session. Implement

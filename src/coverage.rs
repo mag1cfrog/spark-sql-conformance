@@ -2,11 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::{Expectation, FailureKind, Observation, Profile, Report, Suite, SuiteReport};
 use serde::Serialize;
 use serde_json::{Value, json};
-use spark_sql_conformance::{Expectation, FailureKind, Observation, Profile, Report, Suite};
-
-use super::SuiteReport;
 
 #[derive(Default, Serialize)]
 pub(super) struct Coverage {
@@ -22,11 +20,11 @@ struct Count {
 
 /// Both scores use the same replies for queries that Spark ran successfully.
 #[derive(Default, Serialize)]
-pub(super) struct RowComparison {
-    total: usize,
-    data_passed: usize,
-    schema_passed: usize,
-    column_names_only: usize,
+pub struct RowComparison {
+    pub total: usize,
+    pub data_passed: usize,
+    pub schema_passed: usize,
+    pub column_names_only: usize,
 }
 
 impl RowComparison {
@@ -63,8 +61,7 @@ impl Coverage {
         suite: &Suite<E>,
         report: &Report,
         observations: &[Observation<E::Output>],
-        html: bool,
-    ) -> (Self, RowComparison, Vec<Value>)
+    ) -> serde_json::Result<(Self, RowComparison, Vec<Value>)>
     where
         E::Output: Serialize,
     {
@@ -107,22 +104,19 @@ impl Coverage {
                 rows.schema_passed += usize::from(failure.is_none() && !names_only);
                 rows.column_names_only += usize::from(names_only);
             }
-            if html {
-                // Keep 64-bit integers exact when the browser parses the report.
-                let expected = serde_json::to_string_pretty(&case.expected)
-                    .expect("serializable Spark answer");
-                let observed = actual.map(|o| {
-                    serde_json::to_string_pretty(&o.outcome).expect("serializable observation")
-                });
-                details.push(json!({
-                    "id": case.id, "ansi": case.ansi, "sql": case.sql, "views": case.views,
-                    "expected": expected, "actual": observed, "expected_error": error,
-                    "window_us": actual.and_then(|o| o.window_us),
-                    "column_names_only": names_only, "failure": failure,
-                }));
-            }
+            // Keep 64-bit integers exact when the browser parses the report.
+            let expected = serde_json::to_string_pretty(&case.expected)?;
+            let observed = actual
+                .map(|o| serde_json::to_string_pretty(&o.outcome))
+                .transpose()?;
+            details.push(json!({
+                "id": case.id, "ansi": case.ansi, "sql": case.sql, "views": case.views,
+                "expected": expected, "actual": observed, "expected_error": error,
+                "window_us": actual.and_then(|o| o.window_us),
+                "column_names_only": names_only, "failure": failure,
+            }));
         }
-        (result, rows, details)
+        Ok((result, rows, details))
     }
 
     pub(super) fn combine(reports: &[SuiteReport]) -> Self {

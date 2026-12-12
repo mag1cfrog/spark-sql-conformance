@@ -14,8 +14,18 @@ pub(super) struct Baseline {
     report_version: u32,
     #[serde(default)]
     profile: Profile,
-    suites: Vec<SuiteReport>,
+    suites: Vec<SavedSuite>,
     summary: Summary,
+}
+
+// Baselines only need the identity and the original pass/fail decisions.
+#[derive(Deserialize)]
+struct SavedSuite {
+    name: String,
+    spark_version: String,
+    suite_sha256: String,
+    #[serde(flatten)]
+    report: spark_sql_conformance::Report,
 }
 
 impl Baseline {

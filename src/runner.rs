@@ -68,7 +68,7 @@ pub struct Observation<T> {
     pub outcome: Outcome<T>,
 }
 
-fn micros(t: SystemTime) -> Option<u64> {
+pub(crate) fn micros(t: SystemTime) -> Option<u64> {
     t.duration_since(UNIX_EPOCH)
         .ok()?
         .as_micros()

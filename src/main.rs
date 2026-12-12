@@ -2,7 +2,6 @@
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
 mod baseline;
-mod coverage;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -12,14 +11,15 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
 use baseline::Baseline;
-use coverage::{Coverage, RowComparison};
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+
 use spark_sql_conformance::{
-    Case, Expectation, FailureKind, Observation, Outcome, Profile, Report, SqlResult, Suite,
-    Summary, apache_queries, documented_examples, registered_queries,
+    Case, Expectation, FailureKind, Observation, Outcome, Profile, REPORT_VERSION, RunReport,
+    SqlResult, Suite, SuiteReport, apache_queries, documented_examples, registered_queries,
+    suite_sha256,
 };
 
 fn request<T>(suite: &Suite<T>, name: &str) -> Value {
@@ -34,52 +34,6 @@ fn request<T>(suite: &Suite<T>, name: &str) -> Value {
         batch["suite"] = json!(name);
     }
     batch
-}
-
-// Compute this separately from the executor request. Expected answers must
-// affect baseline identity without being sent to the engine.
-fn suite_sha256<T: Serialize>(suite: &Suite<T>, profile: Profile) -> serde_json::Result<String> {
-    let cases = suite
-        .cases
-        .iter()
-        .map(|case| (case.query(), &case.expected))
-        .collect::<Vec<_>>();
-    let mut data =
-        serde_json::to_value((&suite.spark_version, &suite.timezone, &suite.tables, cases))?;
-    // Keep the legacy hash when every case still requires ordered rows.
-    if suite.cases.iter().any(|case| case.unordered) {
-        let flags: Vec<_> = suite.cases.iter().map(|case| case.unordered).collect();
-        data = json!([flags, data]);
-    }
-    // Keep pre-profile full baselines valid. Older checkers must also reject
-    // a data or schema baseline even for a selection with no error cases.
-    if profile != Profile::Full {
-        data = json!([profile, data]);
-    }
-    data.sort_all_objects();
-    let digest = Sha256::digest(serde_json::to_vec(&data)?);
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-#[derive(Deserialize, Serialize)]
-struct SuiteReport {
-    name: String,
-    spark_version: String,
-    suite_sha256: String,
-    #[serde(skip_deserializing)]
-    coverage: Coverage,
-    #[serde(skip_deserializing)]
-    row_comparison: RowComparison,
-    #[serde(
-        skip_deserializing,
-        skip_serializing_if = "Vec::is_empty",
-        rename = "cases"
-    )]
-    details: Vec<Value>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    tables: Option<std::collections::BTreeMap<String, String>>,
-    #[serde(flatten)]
-    report: Report,
 }
 
 enum Executor {
@@ -197,8 +151,8 @@ where
     if suite.cases.is_empty() {
         return Ok(None);
     }
-    let suite_sha256 = suite_sha256(&suite, options.profile)?;
     if let Some(previous) = baseline {
+        let suite_sha256 = suite_sha256(&suite, options.profile)?;
         previous.check(name, &suite, &suite_sha256)?;
     }
     let input = serde_json::to_vec(&request(&suite, name))?;
@@ -224,25 +178,13 @@ where
             .into_iter()
             .map(normalize)
             .collect::<Vec<_>>();
-    let report = suite
-        .with_profile(options.profile)
-        .check_batch(&observations, start, end)?;
-    let (coverage, row_comparison, details) = Coverage::for_suite(
-        &suite,
-        &report,
+    Ok(Some(SuiteReport::check(
+        name,
+        suite,
+        options.profile,
         &observations,
-        options.format == Format::Html,
-    );
-    Ok(Some(SuiteReport {
-        coverage,
-        row_comparison,
-        details,
-        tables: (options.format == Format::Html).then_some(suite.tables),
-        name: name.into(),
-        spark_version: suite.spark_version,
-        suite_sha256,
-        report,
-    }))
+        start..=end,
+    )?))
 }
 
 const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
@@ -259,8 +201,6 @@ const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
 
 The reference command runs the bundled PySpark adapter with uv and Java.
 Omitting run keeps the original registered default. Program arguments pass through unchanged.";
-
-const REPORT_VERSION: u32 = 1;
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
@@ -376,33 +316,24 @@ fn main() -> ExitCode {
     if reports.is_empty() {
         return run_error("no cases matched the selection", json);
     }
-    let coverage = Coverage::combine(&reports);
-    let row_comparison = RowComparison::combine(&reports);
-    let summary = Summary::from_reports(reports.iter().map(|s| &s.report));
     let comparison = match baseline.as_ref().map(|b| b.compare(&reports)).transpose() {
         Ok(diff) => diff,
         Err(error) => return run_error(&error, json),
     };
+    let mut run = match RunReport::from_suites(reports) {
+        Ok(run) => run,
+        Err(e) => return run_error(&e.to_string(), json),
+    };
     if options.format != Format::Text {
-        let mut output = json!({"report_version": REPORT_VERSION, "profile": profile, "summary": summary,
-            "coverage": coverage, "row_comparison": row_comparison, "suites": reports});
-        if let Some(diff) = &comparison {
-            output["comparison"] = json!(diff);
-        }
+        run.comparison = comparison.as_ref().map(|diff| json!(diff));
         if json {
-            println!("{output}");
+            println!("{}", json!(run));
         } else {
-            // Never let SQL, results or engine messages terminate the script tag.
-            let payload = output.to_string().replace('<', "\\u003c");
-            println!(
-                "{}",
-                include_str!("report.html").replace("__REPORT__", &payload)
-            );
+            println!("{}", run.to_html());
         }
     } else {
-        println!("Profile: {profile}");
         let changed = comparison.as_ref().map(|diff| diff.changed_cases());
-        for suite in &reports {
+        for suite in run.suites() {
             for failure in suite.report.failures() {
                 let key = (suite.name.as_str(), failure.id.as_str(), failure.ansi);
                 if failure.kind == FailureKind::RunnerError
@@ -411,41 +342,16 @@ fn main() -> ExitCode {
                     eprintln!("{}: {failure}", suite.name);
                 }
             }
-            println!(
-                "{}: {}/{} passed against Spark {}",
-                suite.name,
-                suite.report.passed(),
-                suite.report.total(),
-                suite.spark_version
-            );
         }
-        if let Some(percent) = summary.compatibility_percent {
-            println!(
-                "Compatibility: {}/{} ({percent:.2}%)",
-                summary.passed, summary.total
-            );
-        }
-        coverage.print();
-        row_comparison.print();
-        if summary.passed != summary.total {
-            println!(
-                "Value mismatch: {}  Type mismatch: {}  Error mismatch: {}  Unsupported: {}  Runner error: {}",
-                summary.value_mismatch,
-                summary.type_mismatch,
-                summary.error_mismatch,
-                summary.unsupported,
-                summary.runner_error
-            );
-        }
+        run.print_summary();
         if let Some(diff) = &comparison {
             diff.print();
         }
     }
+    let summary = run.summary();
     if comparison
         .as_ref()
-        .map_or(summary.total == summary.passed, |diff| {
-            diff.passes(&summary)
-        })
+        .map_or(summary.total == summary.passed, |diff| diff.passes(summary))
     {
         ExitCode::SUCCESS
     } else {

@@ -178,8 +178,9 @@ impl Report {
         self.total - self.failures.len()
     }
 
+    /// True if at least one case ran and every selected case passed.
     pub fn is_success(&self) -> bool {
-        self.failures.is_empty()
+        self.total != 0 && self.failures.is_empty()
     }
 
     pub fn failures(&self) -> &[Failure] {

@@ -179,3 +179,10 @@ macro_rules! arrow_result {
         })()
     }};
 }
+
+impl TryFrom<ArrowResult> for SqlResult {
+    type Error = io::Error;
+    fn try_from(value: ArrowResult) -> io::Result<Self> {
+        value.into_sql_result()
+    }
+}

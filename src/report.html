@@ -98,7 +98,20 @@ if (comparison) {
 }
 const cases = suites.flatMap(s => {
     el("suite").add(new Option(s.name, s.name));
-    return s.cases.map(q => ({...q, suite: s.name, tables: s.tables}));
+    if (s.setup_failures?.length) {
+        const group = add(el("rules"), "details", "");
+        const count = s.setup_failures.reduce((n, f) => n + f.affected_cases, 0);
+        add(group, "summary", s.name + " / " + s.setup_failures.length +
+            " setup failures blocked " + fmt(count) + " queries");
+        for (const f of s.setup_failures) {
+            add(group, "p", f.first_case + " / ANSI " + (f.ansi ? "on" : "off") +
+                " / " + fmt(f.affected_cases) + " affected");
+            add(group, "pre", f.reason);
+        }
+    }
+    const messages = new Map((s.sql_diagnostics || []).map(d => [d.ansi + "/" + d.id, d.message]));
+    return s.cases.map(q => ({...q, suite: s.name, tables: s.tables,
+        engineMessage: messages.get(q.ansi + "/" + q.id)}));
 });
 const labels = {
     all: "All results", failed: "Failed", passed: "Passed", names: "Column names only",
@@ -132,6 +145,7 @@ function renderCase(q) {
         const pair = add(body, "div", "", "pair");
         add(add(pair, "div", "Spark reference"), "pre", q.expected);
         add(add(pair, "div", "Engine reply"), "pre", q.actual ?? "Missing reply");
+        if (q.engineMessage) add(add(body, "div", "Original engine error"), "pre", q.engineMessage);
         if (q.window_us) add(body, "p", "Execution window in Unix microseconds / " + q.window_us.join(" to "), "muted");
         for (const [name, sql] of Object.entries(q.tables)) add(add(body, "div", "Input view / " + name), "pre", sql);
         for (const {name, sql} of q.views) add(add(body, "div", "Input view / " + name), "pre", sql);

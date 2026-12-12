@@ -3,17 +3,23 @@
 #[cfg(feature = "arrow")]
 mod arrow;
 mod compare;
+mod coverage;
 mod documented;
 mod report;
+mod run_report;
 mod runner;
+mod spark_suite;
 mod sql_result;
 
 #[cfg(feature = "arrow")]
 pub use arrow::{ArrowResult, FromArrow};
 pub use compare::{Expectation, Profile};
+pub use coverage::RowComparison;
 pub use documented::{TypedRows, documented_examples};
 pub use report::{Failure, FailureKind, Report, Summary};
+pub use run_report::{REPORT_VERSION, RunReport, SetupFailure, SuiteReport, suite_sha256};
 pub use runner::{Observation, Outcome, ProfiledSuite, Query};
+pub use spark_suite::{ExecutionError, SparkCase, SparkSuite, SqlDiagnostic};
 pub use sql_result::SqlResult;
 
 use std::collections::BTreeMap;
