@@ -1,4 +1,4 @@
-#![doc = include_str!("../README.md")]
+#![doc = include_str!("../docs/public/sessions.md")]
 
 #[cfg(feature = "arrow")]
 mod arrow;
@@ -87,7 +87,7 @@ pub struct QueryResult {
 pub struct Column {
     /// User-visible name.
     pub name: String,
-    /// Spark JSON scalar name or array simple string, e.g. "integer" or "array<int>".
+    /// Spark type name such as `integer` or `array<int>`.
     #[serde(rename = "type")]
     pub data_type: String,
 }

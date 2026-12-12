@@ -5,3 +5,5 @@ __pycache__/
 spark-warehouse/
 metastore_db/
 derby.log
+/docs/.site/
+/docs/public/sample-report.html
