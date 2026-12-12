@@ -2,10 +2,14 @@
 
 import base64
 import json
+import os
 from pathlib import Path
+import select
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +24,25 @@ def apache_counts():
     return queries - errors, errors
 
 
+def customers_ipc(batch):
+    tables = batch.get("arrow_inputs")
+    if tables is None:
+        tables = json.loads((ROOT / "fixtures/arrow-inputs.json").read_text())
+    return next(t["ipc_base64"] for group in tables.values() for t in group
+                if t["name"] == "customers")
+
+
 def adapter(mode):
+    if mode.startswith("stream_incomplete:"):
+        marker = Path(mode.split(":", 1)[1])
+        if not marker.exists():
+            # A large request cannot fit in the pipe before this close.
+            marker.touch()
+            os.close(0)
+            print('{"ready":true}', flush=True)
+            time.sleep(15)
+            return
+        print("unexpected restart", file=sys.stderr)
     batch = json.load(sys.stdin)
     # Option-like arguments after the program must reach the child unchanged.
     assert sys.argv[3:] == ["--suite", "child argument"]
@@ -58,15 +80,34 @@ def adapter(mode):
             print("[" + reply + "]")
         return
     if mode.startswith("stream_"):
-        import os
-        import signal
-        import time
-
         if mode == "stream_startup_exit":
             sys.exit(9)
         if mode == "stream_startup_hang":
             time.sleep(15)
-        print(json.dumps({"ready": True}), flush=True)
+        if mode == "stream_duplicate_ready":
+            print('{"ready":false,"ready":true}', flush=True)
+        else:
+            print(json.dumps({"ready": True}), flush=True)
+        if mode == "stream_cancel":
+            # Both processes keep the CLI's stderr open until stopped.
+            subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+            print(os.getpid(), file=sys.stderr, flush=True)
+            time.sleep(15)
+            return
+        if mode == "stream_ipc_corrupt":
+            for case in batch["cases"]:
+                data = customers_ipc(batch) if case["ansi"] else "!"
+                print(json.dumps({"id": case["id"], "ansi": case["ansi"],
+                                  "result": {"ipc_base64": data}}), flush=True)
+            return
+        if mode == "stream_ipc_stall":
+            print("started", len(batch["cases"]), file=sys.stderr, flush=True)
+            if len(batch["cases"]) == 24:
+                case = batch["cases"][0]
+                print(json.dumps({"id": case["id"], "ansi": case["ansi"],
+                                  "result": {"ipc_base64": customers_ipc(batch)}}), flush=True)
+                time.sleep(15)
+                return
         if mode == "stream_resume":
             print("received", len(batch["cases"]), file=sys.stderr, flush=True)
         for case in batch["cases"]:
@@ -119,11 +160,7 @@ def adapter(mode):
             entry[mode] = "INVALID_INDEX_OF_ZERO"
         elif mode.startswith("ipc"):
             # partition_input selects the complete customers table in ID order.
-            tables = batch.get("arrow_inputs")
-            if tables is None:
-                tables = json.loads((ROOT / "fixtures/arrow-inputs.json").read_text())
-            stream = next(t["ipc_base64"] for group in tables.values() for t in group
-                          if t["name"] == "customers")
+            stream = customers_ipc(batch)
             entry["result"] = {"ipc_base64": stream}
             if case["ansi"]:
                 entry["result"].update({
@@ -575,6 +612,67 @@ class Cli(unittest.TestCase):
                 self.assertIn("registered", report["error"])
                 self.assertNotIn("summary", report)
 
+    def test_stream_does_not_score_a_failed_request_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "started"
+            result = self.run_cli("run", "--suite", "apache", "--format", "json",
+                                  "--stream-timeout-ms", "2000", "--",
+                                  mode=f"stream_incomplete:{marker}")
+            self.assertTrue(marker.exists())
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertNotIn("unexpected restart", result.stderr)
+            report = json.loads(result.stdout)
+            self.assertIn("adapter input", report["error"])
+            self.assertNotIn("summary", report)
+
+    def test_stream_missing_arrow_stops_before_restarting(self):
+        result = self.run_cli("run", "--suite", "registered", "--format", "json",
+                              "--stream-timeout-ms", "1000", "--", mode="stream_ipc_stall")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--features arrow", json.loads(result.stdout)["error"])
+        self.assertEqual([s for s in result.stderr.splitlines() if s.startswith("started ")],
+                         ["started 24"])
+
+    def test_stream_with_arrow_recovers_after_a_bad_ipc_result(self):
+        result = self.run_cli("run", "--case", "partition_input", "--format", "json",
+                              "--stream-timeout-ms", "3000", "--", mode="stream_ipc_corrupt",
+                              arrow=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        summary = json.loads(result.stdout)["summary"]
+        self.assertEqual((summary["runner_error"], summary["passed"]), (1, 1))
+
+    @unittest.skipIf(sys.platform == "win32", "requires Unix signals")
+    def test_stream_cancellation_reaps_the_worker_and_closes_helper_pipes(self):
+        build = subprocess.check_output(["cargo", "build", "--locked", "--quiet", "--message-format=json",
+                                         "--bin", "spark-sql-conformance"], cwd=ROOT, text=True)
+        binary, = [m["executable"] for m in map(json.loads, build.splitlines()) if m.get("executable")]
+        args = [binary, "run", "--case", "empty_rollup", "--stream-timeout-ms", "10000",
+                "--", sys.executable, str(Path(__file__).resolve()), "--adapter",
+                "stream_cancel", "--suite", "child argument"]
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig), tempfile.TemporaryFile() as out:
+                with subprocess.Popen(args, cwd=ROOT, start_new_session=True,
+                                      stdout=out, stderr=subprocess.PIPE) as cli:
+                    worker = None
+                    try:
+                        self.assertTrue(select.select([cli.stderr], [], [], 5)[0], "adapter did not start")
+                        worker = int(cli.stderr.readline())
+                        os.killpg(cli.pid, sig)
+                        self.assertEqual(cli.wait(timeout=5), -sig)
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(worker, 0)
+                        cli.communicate(timeout=5)
+                        worker = None
+                        self.assertEqual(out.tell(), 0)
+                    finally:
+                        if worker is not None:
+                            try:
+                                os.killpg(worker, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                        if cli.poll() is None:
+                            cli.kill()
+
     def test_stream_restarts_only_the_unfinished_suffix(self):
         modes = {"stream_timeout": "timeout", "stream_closed": "timeout"}
         if sys.platform != "win32":
@@ -626,7 +724,8 @@ class Cli(unittest.TestCase):
                     self.assertIn("9", report["error"])
 
     def test_stream_protocol_errors_never_produce_partial_scores(self):
-        for mode in ("stream_short", "stream_reversed", "stream_extra", "stream_exit", "partial"):
+        for mode in ("stream_short", "stream_reversed", "stream_extra", "stream_exit",
+                     "stream_duplicate_ready", "partial"):
             with self.subTest(mode=mode):
                 r = self.run_cli("run", "--case", "empty_rollup", "--format", "json",
                                  "--stream-timeout-ms", "3000", "--", mode=mode)

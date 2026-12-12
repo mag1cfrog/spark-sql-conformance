@@ -1,6 +1,9 @@
 //! Optional ordered JSON Lines replies. Restart only on a fault between
 //! the ready marker and the last observation. Protocol errors never score.
 
+#[cfg(unix)]
+pub(super) mod interrupt;
+
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +12,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-use spark_sql_conformance::{Observation, Outcome};
+use serde_json::Value;
+use spark_sql_conformance::{Observation, Outcome, SqlResult};
+
+const POLL: Duration = Duration::from_millis(5);
 
 fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
@@ -19,9 +24,11 @@ fn invalid(reason: impl Into<String>) -> io::Error {
 struct Worker {
     child: Child,
     status: Option<ExitStatus>,
-    written: Receiver<io::Result<()>>,
+    written: Receiver<(Instant, io::Result<()>)>,
     lines: Receiver<(Instant, io::Result<Line>)>,
     deadline: Deadline,
+    #[cfg(unix)]
+    _interrupt: interrupt::Guard,
 }
 
 impl Worker {
@@ -32,6 +39,8 @@ impl Worker {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        #[cfg(unix)]
+        let guard = interrupt::Guard::enter();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -46,9 +55,12 @@ impl Worker {
             written,
             lines,
             deadline,
+            #[cfg(unix)]
+            _interrupt: guard,
         };
         thread::spawn(move || {
-            let _ = sent.send(stdin.write_all(&input));
+            let result = stdin.write_all(&input);
+            let _ = sent.send((Instant::now(), result));
         });
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
@@ -60,10 +72,24 @@ impl Worker {
         Ok(worker)
     }
 
-    fn check_input(&self) -> io::Result<()> {
-        self.written
-            .recv_timeout(self.deadline.remaining())
-            .map_err(|e| invalid(format!("adapter input incomplete during shutdown: {e}")))?
+    fn check_input(&mut self, startup_end: Instant) -> io::Result<()> {
+        // A premature ready line can race a broken pipe or a blocked writer.
+        // Neither a failed write nor a startup timeout is a query failure.
+        loop {
+            #[cfg(unix)]
+            if interrupt::pending() {
+                return Err(invalid("stream interrupted"));
+            }
+            let left = startup_end.saturating_duration_since(Instant::now());
+            match self.written.recv_timeout(left.min(POLL)) {
+                Ok((_, Err(e))) => return Err(invalid(format!("adapter input failed: {e}"))),
+                Ok((at, Ok(()))) if at <= startup_end => return Ok(()),
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => {
+                    self.poll_exit()?;
+                }
+                _ => return Err(invalid("adapter input incomplete at startup")),
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -105,10 +131,14 @@ impl Worker {
         // lines even after a signal, but never wait for EOF to notice exit.
         let mut eof = false;
         loop {
+            #[cfg(unix)]
+            if interrupt::pending() {
+                return Err(invalid("stream interrupted"));
+            }
             if cancelled.load(Ordering::Relaxed) {
                 return Err(invalid("stream decoding cancelled"));
             }
-            let tick = self.deadline.remaining().min(Duration::from_millis(5));
+            let tick = self.deadline.remaining().min(POLL);
             if eof {
                 thread::sleep(tick);
             } else {
@@ -202,6 +232,7 @@ fn monitor(
     send: mpsc::Sender<Line>,
     cancelled: &AtomicBool,
 ) -> io::Result<Option<ExitStatus>> {
+    let startup_end = worker.deadline.end;
     let first = match worker.next(cancelled)? {
         Event::Line(line) => line.text,
         Event::Exit(code) => {
@@ -211,11 +242,13 @@ fn monitor(
         }
         Event::Timeout => return Err(invalid("adapter timed out before readiness")),
     };
-    if serde_json::from_str::<Value>(&first)? != json!({"ready":true}) {
+    let marker = crate::json_slices::object(&first)?;
+    if marker.len() != 1 || marker.get("ready") != Some(&"true") {
         return Err(invalid(
             "streaming adapter must emit {\"ready\":true} after reading stdin",
         ));
     }
+    worker.check_input(startup_end)?;
     let mut received = 0;
     let status = loop {
         match worker.next(cancelled)? {
@@ -234,7 +267,6 @@ fn monitor(
             if received != count {
                 return Err(invalid("stream ended before all observations arrived"));
             }
-            worker.check_input()?;
         }
         // A regular exit can be an adapter bug. Never score it as a crash.
         Some(code) if code.code().is_some_and(|c| c > 0) => {
@@ -248,7 +280,7 @@ fn monitor(
     Ok(status)
 }
 
-fn decode<T: DeserializeOwned>(
+fn decode<T: DeserializeOwned + TryFrom<SqlResult, Error = io::Error>>(
     lines: Receiver<Line>,
     started: SystemTime,
     cases: &[Value],
@@ -256,7 +288,7 @@ fn decode<T: DeserializeOwned>(
 ) -> io::Result<()> {
     for (i, line) in lines.into_iter().enumerate() {
         let case = &cases[i];
-        let obs: Observation<T> = super::wire::observation(&line.text)?;
+        let obs = super::wire::observation(&line.text)?;
         if case["id"] != obs.id || case["ansi"] != obs.ansi {
             return Err(invalid(format!(
                 "streamed results must follow request order: expected {} ANSI={}, got {} ANSI={}",
@@ -272,12 +304,14 @@ fn decode<T: DeserializeOwned>(
                 obs.id, obs.ansi
             )));
         }
-        results.push(obs);
+        // An unsupported reply format must cancel the worker before any
+        // restart. Recoverable conversion errors remain individual results.
+        results.push(super::normalize(obs)?);
     }
     Ok(())
 }
 
-pub(super) fn run<T: DeserializeOwned>(
+pub(super) fn run<T: DeserializeOwned + TryFrom<SqlResult, Error = io::Error>>(
     command: &mut Command,
     mut request: Value,
     limit: Duration,
@@ -342,6 +376,8 @@ pub(super) fn run<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use spark_sql_conformance::QueryResult;
 
     #[test]
     fn streamed_query_windows_must_fit_between_worker_start_and_line_receipt() {
@@ -359,7 +395,7 @@ mod tests {
             .unwrap();
             drop(tx);
             let mut results = Vec::new();
-            let check = decode::<Value>(rx, at(10), &[case], &mut results);
+            let check = decode::<QueryResult>(rx, at(10), &[case], &mut results);
             assert_eq!(check.is_ok(), valid, "{window:?}");
             assert_eq!(results.len(), usize::from(valid));
         }

@@ -216,20 +216,20 @@ where
     }
     let request = options.inputs.request(&suite, name)?;
     let mut command = executor.command(&suite.spark_version);
-    let (replies, window) = if let Some(limit) = options.stream_timeout {
+    let (observations, window) = if let Some(limit) = options.stream_timeout {
         let start = SystemTime::now();
-        let replies = stream::run(&mut command, request, limit)?;
-        (replies, start..=SystemTime::now())
+        let observations = stream::run(&mut command, request, limit)?;
+        (observations, start..=SystemTime::now())
     } else {
         let input = serde_json::to_vec(&request)?;
         drop(request);
         let batch = batch(command, input)?;
-        (wire::batch(&batch.output)?, batch.window)
+        let observations = wire::batch(&batch.output)?
+            .into_iter()
+            .map(normalize)
+            .collect::<io::Result<Vec<_>>>()?;
+        (observations, batch.window)
     };
-    let observations = replies
-        .into_iter()
-        .map(normalize)
-        .collect::<io::Result<Vec<_>>>()?;
     let check = if options.format == Format::Html {
         SuiteReport::check
     } else {
@@ -385,6 +385,15 @@ fn main() -> ExitCode {
     };
 
     let json = options.format == Format::Json;
+    #[cfg(unix)]
+    if options.stream_timeout.is_some()
+        && let Err(error) = stream::interrupt::install()
+    {
+        return run_error(
+            &format!("cannot monitor stream cancellation: {error}"),
+            json,
+        );
+    }
     let profile = options.profile;
     let baseline = match baseline_path
         .as_deref()
