@@ -196,6 +196,9 @@ fn compare_success<T>(
             format!("expected success, got error {error}"),
         )),
         Outcome::Unsupported { reason } => Some((FailureKind::Unsupported, reason.clone())),
+        Outcome::InputError { reason } => Some((FailureKind::InputError, reason.clone())),
+        Outcome::EngineError { reason } => Some((FailureKind::EngineError, reason.clone())),
+        Outcome::Timeout { reason } => Some((FailureKind::Timeout, reason.clone())),
         Outcome::RunnerError { reason } => Some((FailureKind::RunnerError, reason.clone())),
     }
 }
@@ -209,7 +212,7 @@ fn compare<T>(
     let (error, types) = match expected {
         Success { result } => return compare_success(result, actual, success),
         Failure { error, types } => (error, types),
-        Unsupported { .. } | RunnerError { .. } => {
+        _ => {
             return Some((FailureKind::RunnerError, "invalid reference outcome".into()));
         }
     };
@@ -221,6 +224,9 @@ fn compare<T>(
         } if error == other => return columns(types, ts),
         Failure { error: other, .. } => format!("expected error {error}, got error {other}"),
         Unsupported { reason } => return Some((FailureKind::Unsupported, reason.clone())),
+        InputError { reason } => return Some((FailureKind::InputError, reason.clone())),
+        EngineError { reason } => return Some((FailureKind::EngineError, reason.clone())),
+        Timeout { reason } => return Some((FailureKind::Timeout, reason.clone())),
         RunnerError { reason } => return Some((FailureKind::RunnerError, reason.clone())),
     };
     Some((FailureKind::ErrorMismatch, reason))

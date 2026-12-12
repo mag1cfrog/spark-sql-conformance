@@ -270,3 +270,131 @@ fn hints_cannot_widen_time32_precision_on_an_empty_result() {
         );
     }
 }
+
+#[test]
+fn duration_units_are_preserved_or_converted_exactly() -> Result<(), Box<dyn std::error::Error>> {
+    use arrow_array::{DurationMillisecondArray, DurationNanosecondArray, DurationSecondArray};
+    let data = RecordBatch::try_from_iter([
+        (
+            "s",
+            Arc::new(DurationSecondArray::from(vec![-1])) as ArrayRef,
+        ),
+        ("ms", Arc::new(DurationMillisecondArray::from(vec![123]))),
+        ("ns", Arc::new(DurationNanosecondArray::from(vec![-2_000]))),
+    ])?;
+    let run = || arrow_result!(arrow_ipc, data.schema(), [&data]);
+    let raw = run()?.into_sql_result()?;
+    assert_eq!(raw.types, ["duration(s)", "duration(ms)", "duration(ns)"]);
+    assert_eq!(json!(raw.rows), json!([[-1, 123, -2000]]));
+    assert_eq!(
+        json!(QueryResult::try_from(raw)?.rows),
+        json!([["-1", "123", "-2000"]])
+    );
+    let interval = run()?
+        .with_types(vec![json!("interval second"); 3])
+        .into_sql_result()?;
+    assert_eq!(json!(interval.rows), json!([[-1_000_000, 123_000, -2]]));
+    for col in [
+        Arc::new(DurationNanosecondArray::from(vec![1])) as ArrayRef,
+        Arc::new(DurationSecondArray::from(vec![i64::MAX])),
+    ] {
+        let batch = RecordBatch::try_from_iter([("d", col)])?;
+        let ipc = || arrow_result!(arrow_ipc, batch.schema(), [&batch]);
+        assert!(
+            ipc()?
+                .with_types([json!("interval second")])
+                .into_sql_result()
+                .is_err()
+        );
+        assert!(ipc()?.into_outcome::<TypedRows>().is_ok());
+    }
+    Ok(())
+}
+
+#[test]
+fn end_of_day_stays_distinct_from_midnight() -> Result<(), Box<dyn std::error::Error>> {
+    use arrow_array::Time64NanosecondArray;
+    let day = 86_400_000_000_000;
+    let convert = |n| {
+        let values = Arc::new(Time64NanosecondArray::from(vec![n])) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([("t", values)]).unwrap();
+        arrow_result!(arrow_ipc, batch.schema(), [&batch])
+            .unwrap()
+            .into_sql_result()
+    };
+    assert_eq!(
+        QueryResult::try_from(convert(day)?)?.rows[0][0].as_deref(),
+        Some("24:00:00")
+    );
+    assert_eq!(TypedRows::try_from(convert(day)?)?.rows[0][0], "24:00:00");
+    assert_eq!(convert(0)?.rows[0][0], "00:00:00");
+    assert!(convert(day + 1).is_err());
+    assert!(convert(-1).is_err());
+    Ok(())
+}
+
+#[test]
+fn year_month_hints_never_drop_days_or_subseconds() -> Result<(), Box<dyn std::error::Error>> {
+    use arrow_array::{IntervalMonthDayNanoArray, types::IntervalMonthDayNano};
+    let convert = |months, days, ns| {
+        let value = IntervalMonthDayNano::new(months, days, ns);
+        let col = Arc::new(IntervalMonthDayNanoArray::from(vec![value])) as ArrayRef;
+        let b = RecordBatch::try_from_iter([("i", col)]).unwrap();
+        arrow_result!(arrow_ipc, b.schema(), [&b])
+            .unwrap()
+            .with_types([json!("interval year to month")])
+            .into_sql_result()
+    };
+    assert_eq!(
+        convert(-13, 0, 0)?.rows[0][0],
+        "INTERVAL '-1-1' YEAR TO MONTH"
+    );
+    assert!(convert(13, 1, 0).is_err());
+    assert!(convert(13, 0, 1).is_err());
+    Ok(())
+}
+
+#[test]
+fn unions_keep_tags_null_children_and_dense_offsets() -> Result<(), Box<dyn std::error::Error>> {
+    use arrow_array::{StringArray, UnionArray};
+    use arrow_schema::UnionFields;
+    for dense in [true, false] {
+        let fields = UnionFields::try_new(
+            [2, 7],
+            [
+                Field::new("n", DataType::Int32, true),
+                Field::new("s", DataType::Utf8, true),
+            ],
+        )?;
+        let numbers = if dense {
+            vec![Some(5), None]
+        } else {
+            vec![Some(5), None, None]
+        };
+        let strings = if dense {
+            vec!["abc"]
+        } else {
+            vec!["", "abc", ""]
+        };
+        let union = UnionArray::try_new(
+            fields,
+            vec![2, 7, 2].into(),
+            dense.then(|| vec![0, 0, 1].into()),
+            vec![
+                Arc::new(Int32Array::from(numbers)),
+                Arc::new(StringArray::from(strings)),
+            ],
+        )?;
+        let b = RecordBatch::try_from_iter([("u", Arc::new(union) as ArrayRef)])?;
+        let result = arrow_result!(arrow_ipc, b.schema(), [&b])?.into_sql_result()?;
+        assert_eq!(result.types[0]["type"], "union");
+        assert_eq!(
+            json!(result.rows),
+            json!([[[2, 5]], [[7, "abc"]], [[2, null]]])
+        );
+        let text = QueryResult::try_from(result)?;
+        assert_eq!(text.schema[0].data_type, "union<2:n:int,7:s:string>");
+        assert_eq!(text.rows[1][0].as_deref(), Some(r#"[7,"abc"]"#));
+    }
+    Ok(())
+}

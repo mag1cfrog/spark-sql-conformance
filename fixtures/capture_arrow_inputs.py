@@ -78,6 +78,13 @@ def main():
                 frame = session.sql(sql)
                 frame.createOrReplaceTempView(name)
                 table = arrow_table(frame)
+                # Some clients cannot infer an empty table or distinguish
+                # YEAR-MONTH qualifiers from Arrow's month/day/nano storage.
+                if not table.num_rows or any(isinstance(f.dataType, YearMonthIntervalType)
+                                             for f in frame.schema):
+                    metadata = dict(table.schema.metadata or {})
+                    metadata[b"spark_schema"] = frame.schema.json().encode()
+                    table = table.replace_schema_metadata(metadata)
                 sink = pa.BufferOutputStream()
                 with pa.ipc.new_stream(sink, table.schema) as stream:
                     stream.write_table(table)

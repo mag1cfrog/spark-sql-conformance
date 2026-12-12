@@ -86,6 +86,9 @@ pub enum ExecutionError {
         types: Vec<Value>,
     },
     Setup(String),
+    Input(String),
+    Engine(String),
+    Timeout(String),
     Unsupported(String),
     Runner(String),
 }
@@ -131,7 +134,21 @@ impl ExecutionError {
         self
     }
 
-    /// Skip the remaining queries that share this failed setup.
+    /// The engine rejected the setup SQL or input data type. This counts
+    /// against compatibility for each query sharing the failed setup.
+    pub fn input(error: impl Display) -> Self {
+        Self::Input(error.to_string())
+    }
+    /// An engine fault invalidates the current session.
+    pub fn engine(error: impl Display) -> Self {
+        Self::Engine(error.to_string())
+    }
+    /// Cancel the query and start the next one with a fresh session.
+    pub fn timeout(error: impl Display) -> Self {
+        Self::Timeout(error.to_string())
+    }
+    /// Harness failure during setup. Skip the remaining queries that
+    /// share it and report runner errors. Use [Self::input] for rejection.
     pub fn setup(error: impl Display) -> Self {
         Self::Setup(error.to_string())
     }
@@ -169,6 +186,7 @@ pub struct SparkSuite<T = View> {
     id: Option<String>,
     ansi: Option<bool>,
     mode: InputMode,
+    isolation: crate::isolation::Isolation,
     load: LoadTables<T>,
 }
 
@@ -180,6 +198,7 @@ impl Default for SparkSuite {
             id: None,
             ansi: None,
             mode: InputMode::Sql,
+            isolation: Default::default(),
             load: |_, _, _, views| Ok(views),
         }
     }
@@ -218,6 +237,7 @@ impl SparkSuite {
             id: self.id,
             ansi: self.ansi,
             mode: InputMode::Arrow,
+            isolation: self.isolation,
             load: crate::arrow::inputs::load,
         }
     }
@@ -234,6 +254,22 @@ impl<T> SparkSuite<T> {
     }
     pub fn with_ansi(mut self, ansi: bool) -> Self {
         self.ansi = Some(ansi);
+        self
+    }
+
+    /// Catch unwinding panics from the callback as engine errors. Discard
+    /// the previous session when the next case requests a reset. Aborts
+    /// and native crashes require an external process.
+    pub fn with_panic_isolation(mut self) -> Self {
+        self.isolation.catch_panics = true;
+        self
+    }
+
+    /// Drop a pending callback after this duration, including setup.
+    /// Synchronous work cannot be interrupted. Late results count as
+    /// timeouts once control returns. Use a CLI worker for a hard limit.
+    pub fn with_timeout(mut self, limit: std::time::Duration) -> Self {
+        self.isolation.timeout = Some(limit);
         self
     }
 
@@ -312,7 +348,8 @@ impl<T> SparkSuite<T> {
         let mut observations = Vec::with_capacity(suite.cases.len());
         let start = SystemTime::now();
         for (i, case) in suite.cases.iter().enumerate() {
-            let reset_session = i == 0
+            let reset_session = std::mem::take(&mut state.reset)
+                || i == 0
                 || case.ansi != suite.cases[i - 1].ansi
                 || case.views != suite.cases[i - 1].views;
             if reset_session {
@@ -322,7 +359,7 @@ impl<T> SparkSuite<T> {
                     case.ansi,
                     suite.input_views(case),
                 )?;
-                state.blocked = false;
+                state.blocked = None;
             }
             let started = OnceLock::new();
             let finished = OnceLock::new();
@@ -336,10 +373,10 @@ impl<T> SparkSuite<T> {
                 tables: &tables,
                 reset_session,
             };
-            let outcome = if state.blocked {
-                state.blocked_outcome()
+            let outcome = if let Some(block) = state.blocked {
+                state.blocked_outcome(block)
             } else {
-                let result = execute(input).await;
+                let result = self.isolation.run(async { execute(input).await }).await;
                 input.finish_query();
                 match result {
                     Ok(result) => result
@@ -355,7 +392,11 @@ impl<T> SparkSuite<T> {
             observations.push(Observation {
                 id: case.id.clone(),
                 ansi: case.ansi,
-                window_us: if state.blocked { None } else { input.window() },
+                window_us: if state.blocked.is_some() {
+                    None
+                } else {
+                    input.window()
+                },
                 outcome,
             });
         }
@@ -383,22 +424,47 @@ pub struct SqlDiagnostic {
     pub condition: String,
 }
 
+#[derive(Clone, Copy)]
+enum Block {
+    Runner,
+    Input,
+}
+
 #[derive(Default)]
 struct Session {
-    blocked: bool,
+    reset: bool,
+    blocked: Option<Block>,
     failures: Vec<SetupFailure>,
     diagnostics: Vec<SqlDiagnostic>,
 }
 
 impl Session {
-    fn blocked_outcome<T>(&mut self) -> Outcome<T> {
+    fn block<T>(
+        &mut self,
+        case: SparkCase<'_, impl Sized>,
+        reason: String,
+        block: Block,
+    ) -> Outcome<T> {
+        self.blocked = Some(block);
+        self.failures.push(SetupFailure {
+            first_case: case.id.into(),
+            ansi: case.ansi,
+            reason,
+            affected_cases: 0,
+        });
+        self.blocked_outcome(block)
+    }
+
+    fn blocked_outcome<T>(&mut self, block: Block) -> Outcome<T> {
         let group = self
             .failures
             .last_mut()
             .expect("a blocked session has a setup failure");
         group.affected_cases += 1;
-        Outcome::RunnerError {
-            reason: format!("setup failed at {}: {}", group.first_case, group.reason),
+        let reason = format!("setup failed at {}: {}", group.first_case, group.reason);
+        match block {
+            Block::Input => Outcome::InputError { reason },
+            Block::Runner => Outcome::RunnerError { reason },
         }
     }
 
@@ -409,16 +475,16 @@ impl Session {
         check_types: bool,
     ) -> Outcome<T> {
         match error {
-            ExecutionError::Setup(reason) => {
-                self.blocked = true;
-                self.failures.push(SetupFailure {
-                    first_case: case.id.into(),
-                    ansi: case.ansi,
-                    reason,
-                    affected_cases: 0,
-                });
-                self.blocked_outcome()
+            ExecutionError::Engine(reason) => {
+                self.reset = true;
+                Outcome::EngineError { reason }
             }
+            ExecutionError::Timeout(reason) => {
+                self.reset = true;
+                Outcome::Timeout { reason }
+            }
+            ExecutionError::Setup(reason) => self.block(case, reason, Block::Runner),
+            ExecutionError::Input(reason) => self.block(case, reason, Block::Input),
             ExecutionError::Unsupported(reason) => Outcome::Unsupported { reason },
             ExecutionError::Runner(reason) => Outcome::RunnerError { reason },
             ExecutionError::Sql {

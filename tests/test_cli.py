@@ -40,6 +40,30 @@ def adapter(mode):
         if "views" in q:
             assert batch["suite"] == "apache" and q["views"]
             assert all(set(v) == {"name", "sql"} for v in q["views"])
+    if mode.startswith("stream_"):
+        print(json.dumps({"ready": True}), flush=True)
+        if mode == "stream_resume":
+            print("received", len(batch["cases"]), file=sys.stderr, flush=True)
+        for case in batch["cases"]:
+            if mode == "stream_short":
+                return
+            if mode == "stream_exit":
+                sys.exit(1)
+            if not case["ansi"] and mode == "stream_timeout":
+                import time
+                time.sleep(15)
+            if (not case["ansi"] and mode == "stream_crash") or (
+                    mode == "stream_resume" and case["id"] == "empty_rollup"):
+                import os
+                import signal
+                os.kill(os.getpid(), signal.SIGKILL)
+            row = {"id": case["id"], "ansi": case["ansi"], "unsupported": "after restart"}
+            if mode == "stream_reversed":
+                row["ansi"] = not case["ansi"]
+            print(json.dumps(row), flush=True)
+        if mode == "stream_extra":
+            print(json.dumps(row), flush=True)
+        return
     if mode == "crash":
         print("engine stopped", file=sys.stderr)
         sys.exit(9)
@@ -53,7 +77,9 @@ def adapter(mode):
     reply = []
     for case in batch["cases"]:
         entry = {"id": case["id"], "ansi": case["ansi"]}
-        if mode.startswith("ipc"):
+        if mode in ("input_error", "engine_error", "timeout"):
+            entry[mode] = "INVALID_INDEX_OF_ZERO"
+        elif mode.startswith("ipc"):
             # partition_input selects the complete customers table in ID order.
             tables = batch.get("arrow_inputs")
             if tables is None:
@@ -471,6 +497,60 @@ class Cli(unittest.TestCase):
                 report = json.loads(result.stdout)
                 self.assertIn("registered", report["error"])
                 self.assertNotIn("summary", report)
+
+    def test_stream_restarts_only_the_unfinished_suffix(self):
+        modes = {"stream_timeout": "timeout"}
+        if sys.platform != "win32":
+            modes["stream_crash"] = "engine_error"
+        for mode, kind in modes.items():
+            with self.subTest(mode=mode):
+                r = self.run_cli("run", "--case", "empty_rollup", "--format", "json",
+                                 "--inputs", "arrow", "--stream-timeout-ms", "1500", "--",
+                                 mode=mode, arrow=True)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                report = json.loads(r.stdout)
+                self.assertEqual(report["summary"][kind], 1)
+                self.assertEqual(report["summary"]["runner_error"], 0)
+                self.assertEqual(report["row_comparison"]["total"], 2)
+                self.assertEqual([(f["ansi"], f["kind"]) for f in report["suites"][0]["failures"]],
+                                 [(False, kind), (True, "unsupported")])
+
+    def test_stream_protocol_errors_never_produce_partial_scores(self):
+        for mode in ("stream_short", "stream_reversed", "stream_extra", "stream_exit", "partial"):
+            with self.subTest(mode=mode):
+                r = self.run_cli("run", "--case", "empty_rollup", "--format", "json",
+                                 "--stream-timeout-ms", "3000", "--", mode=mode)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertNotIn("summary", json.loads(r.stdout))
+        for args in [("reference", "--stream-timeout-ms", "2000"),
+                     ("run", "--stream-timeout-ms", "0"), ("run", "--stream-timeout-ms", "-1")]:
+            self.assertEqual(self.run_cli(*args).returncode, 2)
+
+    @unittest.skipIf(sys.platform == "win32", "requires Unix signals")
+    def test_stream_keeps_the_completed_prefix_across_multiple_crashes(self):
+        result = self.run_cli("run", "--suite", "registered", "--format", "json",
+                              "--inputs", "arrow", "--stream-timeout-ms", "3000", "--",
+                              mode="stream_resume", arrow=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        summary = json.loads(result.stdout)["summary"]
+        self.assertEqual((summary["total"], summary["unsupported"], summary["engine_error"]),
+                         (24, 22, 2))
+        cases = json.loads((ROOT / "fixtures/registered-queries.json").read_text())["cases"]
+        sizes = [24] + [23-i for i, q in enumerate(cases) if q["id"] == "empty_rollup" and i < 23]
+        self.assertEqual([int(line.split()[1]) for line in result.stderr.splitlines()
+                          if line.startswith("received ")], sizes)
+
+    def test_only_input_rejections_can_be_known_compatibility_failures(self):
+        for mode in ("input_error", "engine_error", "timeout"):
+            with self.subTest(mode=mode):
+                r = self.run_cli("run", "--case", "try_element_at.sql#1", "--format", "json",
+                                 "--", mode=mode)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(json.loads(r.stdout)["summary"][mode], 1)
+                path = self.save_baseline(mode)
+                r = self.run_cli("run", "--case", "empty_rollup", "--baseline", str(path), "--",
+                                 mode=mode)
+                self.assertEqual(r.returncode, 0 if mode == "input_error" else 1, r.stderr)
 
     def test_reference_rejects_an_external_executor(self):
         result = self.run_cli("reference")

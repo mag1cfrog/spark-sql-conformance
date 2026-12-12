@@ -6,6 +6,7 @@ mod compare;
 mod coverage;
 mod documented;
 mod inputs;
+mod isolation;
 mod report;
 mod run_report;
 mod runner;
@@ -167,7 +168,11 @@ mod tests {
             assert_eq!(case.id, id);
             assert!(case.ansi);
             match &case.expected {
-                Outcome::Unsupported { .. } | Outcome::RunnerError { .. } => {
+                Outcome::Unsupported { .. }
+                | Outcome::InputError { .. }
+                | Outcome::EngineError { .. }
+                | Outcome::Timeout { .. }
+                | Outcome::RunnerError { .. } => {
                     panic!("invalid reference outcome")
                 }
                 Outcome::Success { result } => {

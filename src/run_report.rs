@@ -149,11 +149,14 @@ impl RunReport {
         self.row_comparison.print();
         if summary.passed != summary.total {
             println!(
-                "Value mismatch: {}  Type mismatch: {}  Error mismatch: {}  Unsupported: {}  Runner error: {}",
+                "Value mismatch: {}  Type mismatch: {}  Error mismatch: {}  Unsupported: {}  Input error: {}  Engine error: {}  Timeout: {}  Runner error: {}",
                 summary.value_mismatch,
                 summary.type_mismatch,
                 summary.error_mismatch,
                 summary.unsupported,
+                summary.input_error,
+                summary.engine_error,
+                summary.timeout,
                 summary.runner_error
             );
         }

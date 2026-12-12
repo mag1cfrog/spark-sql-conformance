@@ -183,7 +183,9 @@ struct Change {
 
 impl Comparison {
     pub(super) fn passes(&self, summary: &Summary) -> bool {
-        self.regressions.is_empty() && self.changed_failures.is_empty() && summary.runner_error == 0
+        self.regressions.is_empty()
+            && self.changed_failures.is_empty()
+            && !summary.has_execution_errors()
     }
 
     pub(super) fn changed_cases(&self) -> BTreeSet<(&str, &str, bool)> {

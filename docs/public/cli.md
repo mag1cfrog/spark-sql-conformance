@@ -22,6 +22,7 @@ to the registered suite.
 | `--inputs` | Use `sql` (default) or [Arrow tables](protocol.md#arrow-inputs) with `run`. `reference` always uses SQL. |
 | `--format` | Write a [text, JSON or HTML report](reports.md). Default is `text`. |
 | `--baseline FILE` | Compare with a [saved JSON report](baseline.md). Only available with `run`. |
+| `--stream-timeout-ms N` | Use [ordered JSON Lines replies](protocol.md#stream-results) with a deadline in milliseconds. Only available with `run`. |
 | `--help` | Print usage and exit. |
 | `--version` | Print the installed version and exit. |
 

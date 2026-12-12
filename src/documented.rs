@@ -197,7 +197,11 @@ mod tests {
             let idx = usize::from(case.ansi);
             assert!(modes[idx].insert(&case.id, &case.sql).is_none());
             match &case.expected {
-                Outcome::Unsupported { .. } | Outcome::RunnerError { .. } => {
+                Outcome::Unsupported { .. }
+                | Outcome::InputError { .. }
+                | Outcome::EngineError { .. }
+                | Outcome::Timeout { .. }
+                | Outcome::RunnerError { .. } => {
                     panic!("invalid reference outcome")
                 }
                 Outcome::Failure { error, .. } => {

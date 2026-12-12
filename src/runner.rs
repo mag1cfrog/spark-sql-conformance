@@ -33,7 +33,7 @@ impl<T> Case<T> {
 }
 
 /// An observation for one case. Only a matching result or Spark error can pass.
-/// Use the last two variants to record a problem and continue running the suite.
+/// Input and execution failures never satisfy an expected SQL error.
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Outcome<T> {
@@ -47,6 +47,21 @@ pub enum Outcome<T> {
     },
     Unsupported {
         #[serde(rename = "unsupported")]
+        reason: String,
+    },
+    /// The engine rejected an input view or Arrow table.
+    InputError {
+        #[serde(rename = "input_error")]
+        reason: String,
+    },
+    /// The engine crashed or failed outside normal SQL error handling.
+    EngineError {
+        #[serde(rename = "engine_error")]
+        reason: String,
+    },
+    /// The query exceeded its execution budget.
+    Timeout {
+        #[serde(rename = "timeout")]
         reason: String,
     },
     RunnerError {

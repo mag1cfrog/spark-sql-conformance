@@ -32,7 +32,7 @@ async fn check(session: &mut impl Session) -> io::Result<()> {
         .run_async(async |case| {
             if case.reset_session() {
                 session.reset(case.ansi(), case.timezone(), case.tables())
-                    .await.map_err(ExecutionError::setup)?;
+                    .await.map_err(ExecutionError::input)?;
             }
             session.query(case.sql()).await.map_err(ExecutionError::sql)
         }).await?;
@@ -60,6 +60,23 @@ exposes a structured equivalent. The report keeps the original message.
 Pass planned Spark types with `with_types` for documented queries that
 failed after planning.
 
+Use `ExecutionError::input` when the engine rejects a view or a table.
+Use `ExecutionError::setup` if the harness cannot prepare the session.
+Both block the remaining queries that share the setup. The report counts
+the former as input errors and the latter as runner errors.
+
+## Recover after a failed query
+
+Add `.with_panic_isolation()` to `SparkSuite` to catch unwinding panics.
+Add `.with_timeout(std::time::Duration::from_secs(30))` to bound each
+callback, including setup. A pending future is dropped on timeout.
+After an engine error or timeout, `case.reset_session()` is true on the
+next call. Discard the old session before continuing.
+
+Blocking code can only be marked late when it returns. To interrupt a
+blocked process or recover from a native abort, use the
+[streaming CLI](https://mag1cfrog.github.io/spark-sql-conformance/protocol/#stream-results).
+
 To reproduce one failure, add `.with_case("empty_rollup").with_ansi(true)`
 before `run_async`. An empty selection returns an error.
 
@@ -73,7 +90,9 @@ view, so you can run the original query without starting Spark.
 On reset, loop over `case.tables()`. For each `ArrowTable`, call
 `let (schema, batches) = arrow_input!(arrow_ipc, table)?;` with your
 engine's IPC module. If the engine reads IPC streams directly, pass it
-`table.ipc()`. Keep the schema even for empty tables.
+`table.ipc()`. Keep the schema even for empty tables. Empty tables and
+tables with year-month intervals include the original Spark schema in
+the Arrow schema metadata under `spark_schema`.
 
 Register `table.name` using the same case rules as your SQL parser.
 For example, a query that reads `testData` might look up `testdata`.
@@ -164,6 +183,11 @@ The IPC path preserves unsigned integers. An engine returning `UInt64`
 where Spark expects `long` gets a type mismatch. Use `with_types` on
 the Arrow result to supply TIME precision or interval qualifiers from
 the engine. Put `serde_json::Value::Null` in positions to infer.
+
+Durations keep their original units unless you supply a Spark interval
+type. Conversion to microseconds must be exact. The IPC path preserves
+`24:00:00` as distinct from midnight and keeps Arrow union tags and
+values. A union has its own type and cannot pass as Spark VARIANT.
 
 For Arrow 58 you can skip serialization. Use `Outcome::from_batch`
 for one batch or `Outcome::from_arrow` with a schema and zero or more

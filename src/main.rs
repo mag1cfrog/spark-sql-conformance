@@ -2,13 +2,14 @@
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
 mod baseline;
+mod stream;
 
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use baseline::Baseline;
 
@@ -73,6 +74,7 @@ struct Options {
     format: Format,
     id: Option<String>,
     ansi: Option<bool>,
+    stream_timeout: Option<Duration>,
 }
 
 impl Options {
@@ -149,6 +151,9 @@ fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
         },
         Outcome::Failure { error, types } => Outcome::Failure { error, types },
         Outcome::Unsupported { reason } => Outcome::Unsupported { reason },
+        Outcome::InputError { reason } => Outcome::InputError { reason },
+        Outcome::EngineError { reason } => Outcome::EngineError { reason },
+        Outcome::Timeout { reason } => Outcome::Timeout { reason },
         Outcome::RunnerError { reason } => Outcome::RunnerError { reason },
     };
     Ok(Observation {
@@ -157,6 +162,24 @@ fn normalize<T: TryFrom<SqlResult, Error = io::Error>>(
         window_us,
         outcome,
     })
+}
+
+fn batch(mut command: Command, input: Vec<u8>) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not start {:?}: {error}", command.get_program()))?;
+    let mut stdin = child.stdin.take().ok_or("missing adapter stdin")?;
+    // Drain stdout while sending the batch, even if both exceed the pipe buffers.
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output()?;
+    let sent = writer.join().map_err(|_| "adapter input thread failed")?;
+    if !output.status.success() {
+        return Err(format!("adapter exited with {}", output.status).into());
+    }
+    sent?;
+    Ok(output.stdout)
 }
 
 fn run<E: Expectation + Serialize>(
@@ -177,29 +200,20 @@ where
         let suite_sha256 = options.inputs.suite_sha256(&suite, options.profile)?;
         previous.check(name, &suite, &suite_sha256)?;
     }
-    let input = serde_json::to_vec(&options.inputs.request(&suite, name)?)?;
+    let request = options.inputs.request(&suite, name)?;
     let mut command = executor.command(&suite.spark_version);
     let start = SystemTime::now();
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("could not start {:?}: {error}", command.get_program()))?;
-    let mut stdin = child.stdin.take().ok_or("missing adapter stdin")?;
-    // Drain stdout while sending the batch, even if both exceed the pipe buffers.
-    let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let output = child.wait_with_output()?;
+    let replies: Vec<Observation<Reply<E::Output>>> = if let Some(limit) = options.stream_timeout {
+        stream::run(&mut command, request, limit)?
+    } else {
+        let input = serde_json::to_vec(&request)?;
+        serde_json::from_slice(&batch(command, input)?)?
+    };
     let end = SystemTime::now();
-    let sent = writer.join().map_err(|_| "adapter input thread failed")?;
-    if !output.status.success() {
-        return Err(format!("adapter exited with {}", output.status).into());
-    }
-    sent?;
-    let observations =
-        serde_json::from_slice::<Vec<Observation<Reply<E::Output>>>>(&output.stdout)?
-            .into_iter()
-            .map(normalize)
-            .collect::<io::Result<Vec<_>>>()?;
+    let observations = replies
+        .into_iter()
+        .map(normalize)
+        .collect::<io::Result<Vec<_>>>()?;
     Ok(Some(SuiteReport::check(
         name,
         suite,
@@ -220,7 +234,7 @@ const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
   --inputs sql|arrow                           Default sql. Arrow requires --features arrow.
   --case ID                                    Exact case ID
   --ansi true|false                            Select one ANSI setting
-  --baseline FILE                              Compare run with a saved JSON report
+  --stream-timeout-ms N                        Ordered JSON Lines with a per-case deadline\n  --baseline FILE                              Compare run with a saved JSON report
   --format text|json|html                      Default is text
 
 The reference command runs the bundled PySpark adapter with uv and Java.
@@ -267,6 +281,21 @@ fn main() -> ExitCode {
                 }
                 _ => return usage_error("expected --inputs sql or arrow"),
             };
+        } else if arg == "--stream-timeout-ms" {
+            if reference {
+                return usage_error("reference requires the batch protocol");
+            }
+            args.next();
+            let Some(ms) = args
+                .next()
+                .and_then(|v| v.into_string().ok())
+                .and_then(|v| v.parse::<std::num::NonZeroU32>().ok())
+            else {
+                return usage_error(
+                    "expected --stream-timeout-ms with a positive number of milliseconds",
+                );
+            };
+            options.stream_timeout = Some(Duration::from_millis(ms.get().into()));
         } else if arg == "--baseline" {
             if reference {
                 return usage_error(
@@ -375,8 +404,10 @@ fn main() -> ExitCode {
         for suite in run.suites() {
             for failure in suite.report.failures() {
                 let key = (suite.name.as_str(), failure.id.as_str(), failure.ansi);
-                if failure.kind == FailureKind::RunnerError
-                    || changed.as_ref().is_none_or(|keys| keys.contains(&key))
+                if matches!(
+                    failure.kind,
+                    FailureKind::RunnerError | FailureKind::EngineError | FailureKind::Timeout
+                ) || changed.as_ref().is_none_or(|keys| keys.contains(&key))
                 {
                     eprintln!("{}: {failure}", suite.name);
                 }

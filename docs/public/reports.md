@@ -55,7 +55,14 @@ query order and gives `id`, `ansi`, `kind` and `reason`.
 | `type_mismatch` | Column count, types or recorded names |
 | `error_mismatch` | A result where Spark raised an error, an unexpected error or a different error condition |
 | `unsupported` | A feature your engine reports as unavailable |
-| `runner_error` | A missing reply or a problem executing or converting a query |
+| `input_error` | The engine rejected setup SQL or an Arrow input table |
+| `engine_error` | The engine crashed or failed outside normal SQL error handling |
+| `timeout` | The query or its setup took too long |
+| `runner_error` | A missing reply, a broken adapter or a result conversion failure |
+
+Every selected case stays in the denominator. Check runner errors before
+comparing engines. The JSON summary omits `input_error`, `engine_error`
+and `timeout` when their counts are zero.
 
 ## Exit codes
 

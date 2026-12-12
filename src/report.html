@@ -87,7 +87,7 @@ add(names, "small", "Pass data, fail schema");
 if (profile !== "full") {
     const failed = add(el("scores"), "div", "Failed in " + profile);
     add(failed, "strong", fmt(summary.total - summary.passed));
-    add(failed, "small", fmt(summary.error_mismatch + summary.unsupported) + " rejected or unsupported");
+    add(failed, "small", fmt(summary.error_mismatch + summary.unsupported + (summary.input_error || 0)) + " rejected or unsupported");
 }
 add(el("rules"), "p", "Data compares types and rows by column position. Schema also checks top-level names where recorded. Both count errors and unsupported queries as failures when Spark returned rows.");
 add(el("rules"), "p", profile === "full" ? "Full also checks expected SQL errors and their conditions." :
@@ -118,8 +118,13 @@ const cases = suites.flatMap(s => {
 const labels = {
     all: "All results", failed: "Failed", passed: "Passed", names: "Column names only",
     type_mismatch: "Type or schema mismatch", value_mismatch: "Value mismatch",
-    error_mismatch: profile === "full" ? "SQL error mismatch" : "Query failed", unsupported: "Unsupported", runner_error: "Runner error"
+    error_mismatch: profile === "full" ? "SQL error mismatch" : "Query failed", unsupported: "Unsupported",
+    input_error: arrow ? "Arrow input rejected" : "Setup SQL rejected",
+    engine_error: "Engine error", timeout: "Timeout", runner_error: "Runner error"
 };
+const problems = ["input_error", "engine_error", "timeout", "runner_error"]
+    .filter(k => summary[k]).map(k => labels[k] + " " + fmt(summary[k]));
+if (problems.length) add(el("rules"), "p", problems.join(" / "));
 function matches(q, status) {
     if (status === "all") return true;
     if (status === "failed") return !!q.failure;

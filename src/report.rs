@@ -19,6 +19,12 @@ pub enum FailureKind {
     ErrorMismatch,
     /// The executor explicitly reported an unsupported feature.
     Unsupported,
+    /// The engine rejected an input view or Arrow table.
+    InputError,
+    /// The engine crashed or failed outside normal SQL error handling.
+    EngineError,
+    /// The query exceeded its execution budget.
+    Timeout,
     /// A missing observation or a problem running this case.
     RunnerError,
 }
@@ -50,12 +56,27 @@ pub struct Summary {
     pub type_mismatch: usize,
     pub error_mismatch: usize,
     pub unsupported: usize,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub input_error: usize,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub engine_error: usize,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub timeout: usize,
     pub runner_error: usize,
     /// Percentage of all selected cases that passed. Empty selections have no score.
     pub compatibility_percent: Option<f64>,
 }
 
+fn zero(count: &usize) -> bool {
+    *count == 0
+}
+
 impl Summary {
+    /// Engine faults, timeouts and harness failures always fail a baseline check.
+    pub fn has_execution_errors(&self) -> bool {
+        self.runner_error != 0 || self.engine_error != 0 || self.timeout != 0
+    }
+
     /// Verify stored counts against the reports that produced them. Allow
     /// for rounding of a percentage during a JSON round trip.
     pub fn matches_reports<'a>(&self, reports: impl IntoIterator<Item = &'a Report>) -> bool {
@@ -80,6 +101,9 @@ impl Summary {
                     FailureKind::TypeMismatch => counts.type_mismatch += 1,
                     FailureKind::ErrorMismatch => counts.error_mismatch += 1,
                     FailureKind::Unsupported => counts.unsupported += 1,
+                    FailureKind::InputError => counts.input_error += 1,
+                    FailureKind::EngineError => counts.engine_error += 1,
+                    FailureKind::Timeout => counts.timeout += 1,
                     FailureKind::RunnerError => counts.runner_error += 1,
                 }
             }

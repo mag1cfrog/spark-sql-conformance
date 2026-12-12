@@ -22,9 +22,14 @@ arrow-ipc = { version = "58.4", optional = true }
 arrow-schema = { version = "58.4", optional = true }
 base64 = { version = "0.22", optional = true }
 chrono = { version = "0.4", default-features = false }
+futures-timer = "3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 parquet-variant = { version = "58.4", optional = true }
 parquet-variant-json = { version = "58.4", optional = true }
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"
+
+[target."cfg(unix)".dependencies]
+rustix = { version = "1", features = ["process"] }

@@ -70,8 +70,8 @@ The report still shows the score for the selected profile. The
 | `changed_failures` | Still fails, with a different failure kind |
 | `unchanged_failures` | Count of cases that still fail in the same way |
 
-The command exits with code 1 for a regression, a changed failure kind
-or any current runner error. It exits with 0 if the only remaining
+The command exits with code 1 for a regression, a changed failure kind,
+an engine error, a timeout or a runner error. It exits with 0 if the only remaining
 failures match the baseline. A change in reason text alone leaves the
 verdict unchanged. Text output omits repeated known failures.
 

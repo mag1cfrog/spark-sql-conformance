@@ -11,11 +11,11 @@ pub use ipc::ArrowResult;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType,
-    DurationMicrosecondType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type,
-    IntervalMonthDayNanoType, IntervalYearMonthType, Time32MillisecondType, Time32SecondType,
-    Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
-    UInt32Type, UInt64Type,
+    DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType, DurationSecondType,
+    Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntervalMonthDayNanoType,
+    IntervalYearMonthType, Time32MillisecondType, Time32SecondType, Time64MicrosecondType,
+    Time64NanosecondType, TimestampMicrosecondType, TimestampMillisecondType,
+    TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow_array::{Array, ArrayRef, RecordBatch, downcast_dictionary_array};
 use arrow_schema::{ArrowError, DataType, Field, IntervalUnit, Schema, TimeUnit};
@@ -279,6 +279,17 @@ fn spark_json_type(
             "elementType": spark_json_type(item.data_type(), hint.map(|t| &t["elementType"]), mode)?,
             "containsNull": item.is_nullable(),
         })),
+        Union(fields, layout) if mode == TypeMode::Preserve => {
+            let fields = fields
+                .iter()
+                .map(|(id, field)| {
+                    let mut info = struct_field(field, None, mode)?;
+                    info["id"] = id.into();
+                    Ok(info)
+                })
+                .collect::<Result<Vec<_>, ArrowError>>()?;
+            Ok(json!({"type": "union", "layout": format!("{layout:?}"), "fields": fields}))
+        }
         Struct(fields) => {
             // PySpark also sends VARIANT as a struct of two binary buffers.
             if fields.iter().any(|f| f.name() == "value")
@@ -324,7 +335,12 @@ fn spark_json_type(
                 "valueContainsNull": value.is_nullable(),
             }))
         }
-        Interval(IntervalUnit::MonthDayNano) => Ok("interval".into()),
+        Interval(IntervalUnit::MonthDayNano) => match hint.and_then(Value::as_str) {
+            Some(ty @ ("interval year" | "interval month" | "interval year to month")) => {
+                Ok(ty.into())
+            }
+            _ => Ok("interval".into()),
+        },
         Time32(unit @ (TimeUnit::Second | TimeUnit::Millisecond)) if mode == TypeMode::Preserve => {
             let capacity = if *unit == TimeUnit::Second { 0 } else { 3 };
             if let Some(logical) = hint {
@@ -338,7 +354,7 @@ fn spark_json_type(
             Ok(format!("time({capacity})").into())
         }
         Interval(IntervalUnit::YearMonth)
-        | Duration(TimeUnit::Microsecond)
+        | Duration(_)
         | Time64(TimeUnit::Nanosecond | TimeUnit::Microsecond) => {
             let Some(logical) = hint else {
                 // Keep the storage precision. Only the engine can supply
@@ -346,7 +362,10 @@ fn spark_json_type(
                 if mode == TypeMode::Preserve {
                     return Ok(match ty {
                         Interval(_) => "interval_year_month",
-                        Duration(_) => "duration(us)",
+                        Duration(TimeUnit::Second) => "duration(s)",
+                        Duration(TimeUnit::Millisecond) => "duration(ms)",
+                        Duration(TimeUnit::Microsecond) => "duration(us)",
+                        Duration(TimeUnit::Nanosecond) => "duration(ns)",
                         Time64(TimeUnit::Microsecond) => "time(6)",
                         _ => "time(9)",
                     }
@@ -511,6 +530,21 @@ fn cell(
         }
         #[cfg(feature = "arrow-variant")]
         Struct(_) if ty == "variant" => return variant::value(array.as_struct(), row),
+        Union(_, _) if mode == TypeMode::Preserve => {
+            let union = array.as_union();
+            let id = union.type_id(row);
+            let field = ty["fields"]
+                .as_array()
+                .and_then(|fields| fields.iter().find(|f| f["id"] == id))
+                .ok_or_else(|| ArrowError::SchemaError(format!("missing union field {id}")))?;
+            let value = cell(
+                union.child(id).as_ref(),
+                union.value_offset(row),
+                Some(&field["type"]),
+                mode,
+            )?;
+            json!([id, value])
+        }
         Struct(_) => Value::Array(
             array
                 .as_struct()
@@ -530,19 +564,14 @@ fn cell(
             }
             Value::Array(pairs)
         }
-        Duration(TimeUnit::Microsecond) => {
-            let micros = array.as_primitive::<DurationMicrosecondType>().value(row);
-            if ty != "duration(us)"
-                && ty
-                    .as_str()
-                    .and_then(crate::sql_result::interval_tick)
-                    .is_none_or(|tick| micros % tick != 0)
-            {
-                return Err(ArrowError::CastError(format!(
-                    "{micros} microseconds cannot represent {ty}"
-                )));
-            }
-            micros.into()
+        Duration(unit) => {
+            let raw = match unit {
+                TimeUnit::Second => array.as_primitive::<DurationSecondType>().value(row),
+                TimeUnit::Millisecond => array.as_primitive::<DurationMillisecondType>().value(row),
+                TimeUnit::Microsecond => array.as_primitive::<DurationMicrosecondType>().value(row),
+                TimeUnit::Nanosecond => array.as_primitive::<DurationNanosecondType>().value(row),
+            };
+            return temporal::duration(raw, unit, ty);
         }
         Interval(IntervalUnit::YearMonth) => {
             return temporal::year_month(
@@ -552,6 +581,14 @@ fn cell(
         }
         Interval(IntervalUnit::MonthDayNano) => {
             let value = array.as_primitive::<IntervalMonthDayNanoType>().value(row);
+            if ty != "interval" {
+                if value.days != 0 || value.nanoseconds != 0 {
+                    return Err(ArrowError::CastError(format!(
+                        "day or time component cannot represent {ty}"
+                    )));
+                }
+                return temporal::year_month(value.months, ty);
+            }
             if mode == TypeMode::Preserve && value.nanoseconds % 1000 != 0 {
                 return Ok(format!(
                     "{} months {} days {} nanoseconds",
@@ -563,21 +600,33 @@ fn cell(
         }
         Time32(TimeUnit::Second) => {
             let seconds = array.as_primitive::<Time32SecondType>().value(row);
-            return temporal::time(i64::from(seconds) * 1_000_000_000, ty);
+            return temporal::time(
+                i64::from(seconds) * 1_000_000_000,
+                ty,
+                mode == TypeMode::Preserve,
+            );
         }
         Time32(TimeUnit::Millisecond) => {
             let millis = array.as_primitive::<Time32MillisecondType>().value(row);
-            return temporal::time(i64::from(millis) * 1_000_000, ty);
+            return temporal::time(
+                i64::from(millis) * 1_000_000,
+                ty,
+                mode == TypeMode::Preserve,
+            );
         }
         Time64(TimeUnit::Microsecond) => {
             let us = array.as_primitive::<Time64MicrosecondType>().value(row);
             let ns = us.checked_mul(1000).ok_or_else(|| {
                 ArrowError::CastError(format!("{us} microseconds cannot represent {ty}"))
             })?;
-            return temporal::time(ns, ty);
+            return temporal::time(ns, ty, mode == TypeMode::Preserve);
         }
         Time64(TimeUnit::Nanosecond) => {
-            return temporal::time(array.as_primitive::<Time64NanosecondType>().value(row), ty);
+            return temporal::time(
+                array.as_primitive::<Time64NanosecondType>().value(row),
+                ty,
+                mode == TypeMode::Preserve,
+            );
         }
         Date32 => temporal::date(i64::from(array.as_primitive::<Date32Type>().value(row))).into(),
         Timestamp(unit, _) => {

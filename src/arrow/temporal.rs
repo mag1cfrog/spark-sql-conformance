@@ -54,7 +54,31 @@ fn fraction(ns: i64) -> String {
     }
 }
 
-pub(super) fn time(ns: i64, ty: &Value) -> Result<Value, ArrowError> {
+pub(super) fn duration(raw: i64, unit: &TimeUnit, ty: &Value) -> Result<Value, ArrowError> {
+    // Without a declared interval, preserve units and every bit of the value.
+    if ty
+        .as_str()
+        .is_some_and(|name| name.starts_with("duration("))
+    {
+        return Ok(raw.into());
+    }
+    let micros = match unit {
+        TimeUnit::Second => raw.checked_mul(1_000_000),
+        TimeUnit::Millisecond => raw.checked_mul(1000),
+        TimeUnit::Microsecond => Some(raw),
+        TimeUnit::Nanosecond => (raw % 1000 == 0).then_some(raw / 1000),
+    };
+    let tick = ty.as_str().and_then(crate::sql_result::interval_tick);
+    micros
+        .filter(|us| tick.is_some_and(|n| us % n == 0))
+        .map(Value::from)
+        .ok_or_else(|| ArrowError::CastError(format!("{raw} {unit:?} ticks cannot represent {ty}")))
+}
+
+pub(super) fn time(ns: i64, ty: &Value, preserve: bool) -> Result<Value, ArrowError> {
+    if preserve && ns == 86_400_000_000_000 {
+        return Ok("24:00:00".into());
+    }
     let time = time64ns_to_time(ns)
         .filter(|_| {
             (0..86_400_000_000_000).contains(&ns)

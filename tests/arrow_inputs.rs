@@ -30,6 +30,7 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
     let mut stream_count = 0;
     let mut row_count = 0;
     let mut empty = 0;
+    let mut explicit = vec![];
     for table in groups.values().flat_map(|v| v.iter()) {
         assert_eq!(table.as_object().unwrap().len(), 2);
         let ipc = STANDARD
@@ -37,6 +38,24 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
             .unwrap();
         let reader = StreamReader::try_new(ipc.as_slice(), None).unwrap();
         assert!(!reader.schema().fields().is_empty());
+        let schema = reader.schema();
+        if let Some(raw) = schema.metadata().get("spark_schema") {
+            let spark: serde_json::Value = serde_json::from_str(raw)?;
+            let fields = spark["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), schema.fields().len());
+            for (original, field) in fields.iter().zip(schema.fields()) {
+                assert_eq!(original["name"], field.name().as_str());
+                if field.data_type()
+                    == &arrow_schema::DataType::Interval(arrow_schema::IntervalUnit::MonthDayNano)
+                {
+                    assert!(matches!(
+                        original["type"].as_str(),
+                        Some("interval year to month" | "interval month")
+                    ));
+                }
+            }
+            explicit.push(table["name"].as_str().unwrap());
+        }
         let rows: usize = reader.map(|b| b.unwrap().num_rows()).sum();
         stream_count += 1;
         row_count += rows;
@@ -46,6 +65,8 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
         (groups.len(), stream_count, row_count, empty),
         (70, 141, 584, 1)
     );
+    explicit.sort_unstable();
+    assert_eq!(explicit, ["empty_table", "intervals", "t"]);
 
     let mut queries = queries.into_iter();
     let mut with_tables = 0;

@@ -325,3 +325,78 @@ fn clock_queries_exclude_setup_time_and_require_execution() -> io::Result<()> {
     assert_eq!(missing.summary().runner_error, 1);
     Ok(())
 }
+
+#[test]
+fn input_rejection_blocks_one_group_without_hiding_runner_errors() -> io::Result<()> {
+    let mut calls = 0;
+    let report = SparkSuite::registered().run::<SqlResult>(|case| {
+        calls += 1;
+        assert!(case.reset_session());
+        if case.ansi() {
+            Err(ExecutionError::setup("missing connection"))
+        } else {
+            Err(ExecutionError::input("view syntax rejected"))
+        }
+    })?;
+    assert_eq!(calls, 2);
+    let summary = report.summary();
+    assert_eq!((summary.input_error, summary.runner_error), (12, 12));
+    assert_eq!(summary.total, 24);
+    assert_eq!(report.row_comparison().total, 24);
+    assert_eq!(report.row_comparison().data_passed, 0);
+    assert_eq!(report.suites()[0].setup_failures.len(), 2);
+    let round_trip: spark_sql_conformance::Report =
+        serde_json::from_value(json!(report.suites()[0].report))?;
+    assert_eq!(round_trip.summary(), *summary);
+    Ok(())
+}
+
+#[test]
+fn caught_panics_and_timeouts_reset_even_with_unchanged_views() -> io::Result<()> {
+    use std::time::Duration;
+    let mut resets = Vec::new();
+    let report = pollster::block_on(
+        SparkSuite::registered()
+            .with_ansi(false)
+            .with_panic_isolation()
+            .with_timeout(Duration::from_millis(50))
+            .run_async::<SqlResult>(async |case| {
+                resets.push(case.reset_session());
+                match resets.len() {
+                    1 => panic!("capacity overflow"),
+                    2 => std::future::pending().await,
+                    3 => Err(ExecutionError::engine("engine stopped")),
+                    _ => Err(ExecutionError::unsupported("skipped")),
+                }
+            }),
+    )?;
+    assert_eq!(resets.len(), 12);
+    assert_eq!(&resets[..5], &[true, true, true, true, false]);
+    let s = report.summary();
+    assert_eq!(
+        (s.engine_error, s.timeout, s.runner_error, s.unsupported),
+        (2, 1, 0, 9)
+    );
+    assert!(s.has_execution_errors());
+    let failures = report.suites()[0].report.failures();
+    assert!(failures[0].reason.contains("capacity overflow"));
+    assert_eq!(failures[1].kind, FailureKind::Timeout);
+    Ok(())
+}
+
+#[test]
+fn late_blocking_results_fail_and_default_panics_propagate() -> io::Result<()> {
+    use std::time::Duration;
+    let probe = || {
+        SparkSuite::registered()
+            .with_case("empty_rollup")
+            .with_ansi(true)
+    };
+    let report = probe().with_timeout(Duration::from_millis(1)).run(|_| {
+        std::thread::sleep(Duration::from_millis(4));
+        Ok(empty_rollup())
+    })?;
+    assert_eq!(report.summary().timeout, 1);
+    assert!(std::panic::catch_unwind(|| probe().run::<SqlResult>(|_| panic!("default"))).is_err());
+    Ok(())
+}

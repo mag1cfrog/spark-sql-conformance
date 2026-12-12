@@ -131,6 +131,21 @@ fn simple_name(ty: &Value) -> io::Result<String> {
             child_name(&ty["keyType"])?,
             child_name(&ty["valueType"])?
         )),
+        Some("union") => {
+            let fields = fields(ty)?
+                .iter()
+                .map(|f| {
+                    let id = f["id"]
+                        .as_i64()
+                        .ok_or_else(|| invalid("missing union field ID"))?;
+                    let name = f["name"]
+                        .as_str()
+                        .ok_or_else(|| invalid("missing union field name"))?;
+                    Ok(format!("{id}:{name}:{}", child_name(&f["type"])?))
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            Ok(format!("union<{}>", fields.join(",")))
+        }
         Some("struct") => {
             let fields = fields(ty)?
                 .iter()
@@ -173,6 +188,19 @@ fn encode(v: &mut Value, ty: &Value, format: Format) -> io::Result<()> {
     let child = if typed { Format::Typed } else { Format::Nested };
     let bad = || invalid(format!("invalid cell for {ty}"));
     match ty["type"].as_str() {
+        Some("union") => {
+            let [tag, value] = v.as_array_mut().ok_or_else(bad)?.as_mut_slice() else {
+                return Err(bad());
+            };
+            let field = fields(ty)?
+                .iter()
+                .find(|f| f["id"] == *tag)
+                .ok_or_else(bad)?;
+            encode(value, &field["type"], child)?;
+            if !typed {
+                *v = format!("[{tag},{}]", text(value.take())).into();
+            }
+        }
         Some("array") => {
             let values = v.as_array_mut().ok_or_else(bad)?;
             for item in values.iter_mut() {
@@ -290,8 +318,11 @@ fn scalar(v: &mut Value, name: &str, format: Format) -> io::Result<()> {
                 *v = duration(us).into();
             }
         }
-        "duration(us)" if v.is_i64() => {}
-        "duration(us)" => return Err(bad()),
+        "duration(s)" | "duration(ms)" | "duration(us)" | "duration(ns)" => {
+            if !v.is_i64() {
+                return Err(bad());
+            }
+        }
         _ if !v.is_string() => return Err(bad()),
         "string" if format == Format::Nested => {
             // Hive leaves quotes in strings like XML text intact. Escape
@@ -348,6 +379,9 @@ fn temporal_text(input: &str, name: &str, format: Format) -> io::Result<String> 
         } else {
             crate::documented::time_precision(&Value::from(name)).ok_or_else(bad)?
         };
+        if input == "24:00:00" {
+            return Ok(input.into());
+        }
         (input, precision)
     } else {
         let (date, time) = input.split_once(['T', ' ']).ok_or_else(bad)?;

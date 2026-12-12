@@ -1,6 +1,6 @@
 # JSON protocol
 
-Each process reads one JSON object and writes one array of observations.
+By default each process reads one JSON object and writes one array of observations.
 See [the complete request and reply](adapters.md#follow-one-request) for
 a working example.
 
@@ -54,11 +54,18 @@ def input_tables(batch, case):
             yield table["name"], pa.ipc.open_stream(stream).read_all()
 ```
 
+Empty tables and tables with year-month intervals carry the original
+Spark schema as UTF-8 JSON in the Arrow schema metadata key `spark_schema`.
+Use it when your client needs an explicit schema. A month count can
+represent different interval qualifiers. Preserve the original qualifier
+and never convert months to a fixed number of days.
+
 Start with a clean session whenever `ansi` or `input_id` changes. Clear
 old tables even when the next case has no ID. Register each name using
 your SQL parser's case rules, then run the query. Return the same
-observations as in SQL mode. A table load failure counts as a
-`runner_error` for every affected case.
+observations as in SQL mode. If the engine rejects a table, return
+`input_error` for each affected case. If the adapter fails to read the
+stream, return `runner_error`.
 
 Arrow carries physical types. For example, a year-month interval uses
 the months field of `MonthDayNano`. Use SQL inputs to test how the
@@ -190,15 +197,18 @@ before and after execution. You can send this field for every query.
 
 ## Errors and unsupported queries
 
-Each observation contains exactly one of `result`, `error`, `unsupported`
-or `runner_error`. These examples show the three failure shapes.
+Each observation contains exactly one outcome. For example, your adapter
+can report a SQL error, a missing feature or a failure outside the query.
 
 ```json
 [
   {"id": "try_element_at.sql#1", "ansi": true, "error": "INVALID_INDEX_OF_ZERO"},
   {"id": "example", "ansi": true, "error": "DIVIDE_BY_ZERO", "types": ["double"]},
   {"id": "example", "ansi": false, "unsupported": "window functions"},
-  {"id": "other", "ansi": true, "runner_error": "query timed out"}
+  {"id": "load", "ansi": true, "input_error": "engine rejected a view"},
+  {"id": "crash", "ansi": true, "engine_error": "executor panicked"},
+  {"id": "slow", "ansi": true, "timeout": "query exceeded 30 s"},
+  {"id": "other", "ansi": true, "runner_error": "adapter lost its connection"}
 ]
 ```
 
@@ -207,6 +217,35 @@ query resolved its types before it failed. Nine Apache overflow cases
 lack a structured condition. Return the underlying
 `java.lang.ArithmeticException` even if Spark wraps it in a task failure.
 
-Use `unsupported` when the engine lacks a feature. Use `runner_error`
-when the adapter cannot run or convert a case. Both count as failures
-in the [report](reports.md).
+Only `error` can match an expected SQL error. The other [failure
+kinds](reports.md#failure-kinds) always count as failures.
+
+## Stream results
+
+Use `run --stream-timeout-ms 30000 -- ./my-engine` if a query can hang or
+crash the process. The adapter still reads a single request. After reading
+it and initializing the engine, write one line containing `{"ready":true}`.
+Then write and flush one observation per line in request order.
+
+```python
+import json
+import sys
+
+def run(execute):
+    request = json.load(sys.stdin)
+    print('{"ready":true}', flush=True)
+    for case in request["cases"]:
+        reply = execute(request, case)
+        print(json.dumps(reply, allow_nan=False), flush=True)
+```
+
+Finish each reply before starting the next query. If the process crashes
+or misses the deadline, the CLI records `engine_error` or `timeout` for
+the next outstanding case. It starts a new adapter with the remaining
+cases and their inputs. Initialize a fresh session on every launch.
+
+Choose a limit long enough for startup and shutdown. Each has its own
+deadline. A missing ready line, an ordinary nonzero exit, a shutdown
+failure or an invalid reply stops the run with exit code 2 and no score.
+On Unix the CLI stops the worker's process group on timeout. On other
+platforms it stops the direct child.
