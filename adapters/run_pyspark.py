@@ -14,6 +14,7 @@ import sys
 import time
 
 import pyspark
+from py4j.protocol import Py4JJavaError
 from pyspark.errors import PySparkException
 from pyspark.logger import PySparkLogger
 from pyspark.sql import SparkSession
@@ -96,11 +97,59 @@ def text_rows(frame, schema):
         yield [scalar_text(cell) for cell in cells]
 
 
-def evaluate(spark, sql, documented):
+def golden_result(spark, frame):
+    # Spark's own renderer handles intervals, nested types and years outside
+    # Python's datetime range. Binary text, in contrast, can lose bytes.
+    names = {"tinyint": "byte", "smallint": "short", "int": "integer", "bigint": "long"}
+    schema = []
+    for field in frame._jdf.schema().fields():
+        typ = field.dataType().simpleString()
+        schema.append({"name": field.name(), "type": names.get(typ, typ)})
+    types = {column["type"] for column in schema}
+    # The text renderer also prints both the keyword "NULL" and SQL null
+    # as NULL. Collect ordinary string columns as native values.
+    plain = {"boolean", "byte", "short", "integer", "long", "string", "void"}
+    native_strings = "string" in types and all(t in plain or t.startswith("decimal(") for t in types)
+    if types.intersection({"binary", "array<timestamp>"}) or native_strings:
+        rows = list(text_rows(frame, schema))
+    else:
+        plan = frame._jdf.queryExecution().executedPlan()
+        data = spark._jvm.org.apache.spark.sql.execution.HiveResult.hiveResultString(plan)
+        rows = []
+        for i in range(data.size()):
+            cells = data.apply(i).split("\t")
+            if len(cells) != len(schema):
+                raise ValueError("ambiguous column boundaries in Spark golden result")
+            for j, cell in enumerate(cells):
+                if cell == "NULL":
+                    cells[j] = None
+                elif schema[j]["type"] == "timestamp" and "." in cell:
+                    whole, fraction = cell.rsplit(".", 1)
+                    cells[j] = whole + "." + fraction.ljust(6, "0")
+            rows.append(cells)
+    return {"schema": schema, "rows": rows}
+
+
+def sql_condition(spark, cause):
+    # A failed task can wrap the real SQL exception in an unclassified
+    # SparkException. Keep the first structured condition in the cause chain.
+    throwable = spark._jvm.java.lang.Class.forName("org.apache.spark.SparkThrowable")
+    while cause is not None:
+        if throwable.isInstance(cause) and (condition := cause.getCondition()):
+            return condition
+        if cause.getClass().getName() == "java.lang.ArithmeticException":
+            return "java.lang.ArithmeticException"
+        cause = cause.getCause()
+    return None
+
+
+def evaluate(spark, sql, documented, apache=False):
     start = time.time_ns() // 1000
     types = None
     try:
         frame = spark.sql(sql)
+        if apache:
+            return {"result": golden_result(spark, frame)}
         if documented:
             # Read the JVM schema even for types that Python cannot collect.
             fields = json.loads(frame._jdf.schema().json())["fields"]
@@ -118,22 +167,35 @@ def evaluate(spark, sql, documented):
         rows = list(text_rows(frame, schema))
         return {"result": {"schema": schema, "rows": rows}}
     except PySparkException as exc:
-        failure = {"error": exc.getCondition() or str(exc)}
+        condition = exc.getCondition()
+        if not condition and apache and getattr(exc, "_origin", None) is not None:
+            condition = sql_condition(spark, exc._origin)
+        failure = {"error": condition or str(exc)}
         if types is not None:
             failure["types"] = types
         return failure
+    except Py4JJavaError as exc:
+        if apache and (condition := sql_condition(spark, exc.java_exception)):
+            return {"error": condition}
+        raise
 
 
 def execute(spark, request):
-    mode = None
+    previous = None
     documented = request.get("suite") == "documented"
+    apache = request.get("suite") == "apache"
+    session = spark
     for case in request["cases"]:
-        if mode != case["ansi"]:
-            mode = case["ansi"]
-            spark.conf.set("spark.sql.ansi.enabled", str(mode).lower())
+        mode, views = case["ansi"], case.get("views", [])
+        if previous != (mode, views):
+            previous = mode, views
+            session = spark.newSession() if apache else spark
+            session.conf.set("spark.sql.ansi.enabled", str(mode).lower())
             for name, sql in request["tables"].items():
-                spark.sql(sql).createOrReplaceTempView(name)
-        yield {"id": case["id"], "ansi": mode, **evaluate(spark, case["sql"], documented)}
+                session.sql(sql).createOrReplaceTempView(name)
+            for view in views:
+                session.sql(view["sql"]).createOrReplaceTempView(view["name"])
+        yield {"id": case["id"], "ansi": mode, **evaluate(session, case["sql"], documented, apache)}
 
 
 def main():
@@ -142,14 +204,22 @@ def main():
     os.environ["TZ"] = request["timezone"]
     if hasattr(time, "tzset"):
         time.tzset()
-    spark = (
-        SparkSession.builder.master("local[1]")
+    apache = request.get("suite") == "apache"
+    builder = (
+        SparkSession.builder.master("local[2]" if apache else "local[1]")
         .config("spark.ui.enabled", "false")
         .config("spark.ui.showConsoleProgress", "false")
-        .config("spark.sql.shuffle.partitions", "1")
+        .config("spark.sql.shuffle.partitions", "4" if apache else "1")
         .config("spark.sql.session.timeZone", request["timezone"])
-        .getOrCreate()
     )
+    if apache:
+        # Match SQLQueryTestSuite and SharedSparkSession. Evaluating VALUES
+        # early changes seeded random sequences and aggregate rounding.
+        builder.config("spark.sql.datetime.java8API.enabled", "true")
+        builder.config("spark.sql.timeType.enabled", "true")
+        builder.config("spark.sql.optimizer.excludedRules",
+                       "org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation")
+    spark = builder.getOrCreate()
     try:
         version = request["spark_version"]
         if pyspark.__version__ != version or spark.version != version:

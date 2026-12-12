@@ -179,6 +179,10 @@ def report(snapshot, fixture, imported=FILES):
         raise ValueError("importer's file selection differs from apache.json")
     if not {name + ".sql" for name in hashes} <= snapshot["files"].keys():
         raise ValueError("imported file missing from inventory")
+    variants = {name: snapshot["files"][name + ".sql"]["java21_sha256"] for name in hashes
+                if "java21_sha256" in snapshot["files"][name + ".sql"]}
+    if fixture.get("java21_sha256", {}) != variants:
+        raise ValueError("Java 21 output selection differs from the inventory")
     expected_ids = set()
     errors = Counter()
     counts = {k: {"files": 0, "golden_blocks": 0} for k in ("imported", "pending", "deferred")}

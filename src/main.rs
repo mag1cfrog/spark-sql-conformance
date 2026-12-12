@@ -487,10 +487,11 @@ mod tests {
                 Some(suite.cases.len())
             );
             for (i, case) in suite.cases.iter().enumerate() {
-                assert_eq!(
-                    batch["cases"][i],
-                    json!({"id":case.id, "ansi":case.ansi, "sql":case.sql})
-                );
+                let mut entry = json!({"id":case.id, "ansi":case.ansi, "sql":case.sql});
+                if !case.views.is_empty() {
+                    entry["views"] = json!(case.views);
+                }
+                assert_eq!(batch["cases"][i], entry);
             }
         }
         assert_inputs(&registered_queries()?, "registered");

@@ -24,9 +24,9 @@ pub fn registered_queries() -> serde_json::Result<Suite> {
 }
 
 /// Read-only queries from Apache Spark v4.2.0's SQLQueryTestSuite.
-/// Register the input view in `tables` before executing the queries. Each
+/// Register each query's [Query::views] in order before executing it. Each
 /// ID gives the relative file path and one-based statement number, including
-/// any leading view definition in the original file.
+/// setup and cleanup statements in the original file.
 /// Reproduce with `python3 fixtures/import_apache.py PATH_TO_SQL_TESTS --check`.
 pub fn apache_queries() -> serde_json::Result<Suite<Outcome<QueryResult>>> {
     serde_json::from_str(include_str!("../fixtures/apache.json"))
@@ -45,6 +45,13 @@ pub struct Suite<T = QueryResult> {
     pub cases: Vec<Case<T>>,
 }
 
+/// A read-only query that defines one local input view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct View {
+    pub name: String,
+    pub sql: String,
+}
+
 /// One read-only query. The pair (id, ansi) identifies an observation.
 #[derive(Debug, Deserialize)]
 pub struct Case<T = QueryResult> {
@@ -54,6 +61,9 @@ pub struct Case<T = QueryResult> {
     pub ansi: bool,
     /// SQL to submit unchanged.
     pub sql: String,
+    /// Complete ordered set of local inputs for this case, in addition to suite tables.
+    #[serde(default)]
+    pub views: Vec<View>,
     /// Apache golden rows may be permuted when the outer query has no ORDER BY.
     #[serde(default)]
     pub unordered: bool,
@@ -116,10 +126,7 @@ mod tests {
         let suite = apache_queries()?;
         assert_eq!(suite.spark_version, "4.2.0");
         assert_eq!(suite.timezone, "UTC");
-        assert_eq!(
-            suite.tables,
-            BTreeMap::from([("t".into(), "SELECT 1".into())])
-        );
+        assert!(suite.tables.is_empty());
         let snapshot: serde_json::Value =
             serde_json::from_str(include_str!("../fixtures/apache-inventory.json"))?;
         let mut ids = Vec::new();

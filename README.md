@@ -8,7 +8,7 @@ results. You only need Spark to verify the reference answers.
 
 Install the CLI from the `conformance` directory with Cargo. To check the
 reference answers, put `uv` and Java on your path. The CLI runs Spark
-locally. We tested it with Java 21. On the first run, `uv` downloads
+locally. Use Java 21 for the Apache suite. On the first run, `uv` downloads
 PySpark 4.2.0.
 
 ```sh
@@ -19,25 +19,24 @@ spark-sql-conformance reference --format json > reference.json
 
 The binary includes the PySpark script and all three suites. Once installed,
 you can run it outside the checkout. A full reference run should pass all
-5,886 executions. Of these, 4,665 expect rows and 1,221 expect a specific SQL
+8,646 executions. Of these, 6,691 expect rows and 1,955 expect a specific SQL
 error. Some examples share the same SQL or run twice under different ANSI
-settings. The three suites contain 4,392 distinct SQL statements.
+settings. The three suites contain 7,115 distinct SQL statements.
 
 | Suite | Executions | What the suite checks |
 | --- | ---: | --- |
 | `registered` | 24 | 12 queries over two input tables, with ANSI mode off and on |
 | `documented` | 2,864 | 1,432 documented examples in both ANSI modes |
-| `apache` | 2,998 | Queries from 28 Apache Spark golden files, with ANSI mode on |
+| `apache` | 5,758 | Queries from 105 Apache Spark golden files, with ANSI mode on |
 
 Both `reference` and `run` default to `--suite all`. The documented examples
 include Spark's built-in function examples and extra calls for aliases,
 operators and optional arguments.
 
-The Apache selection covers part of Spark's SQLQueryTestSuite. Ten
-files start with a temporary view. The suite supplies the view as an
-input and keeps the original statement numbers, so the first query in
-those files is `#2`. The [coverage inventory](#track-apache-imports-for-01)
-lists the remaining files and explains which ones belong in 0.1.
+The Apache suite covers the complete [0.1 selection](#track-apache-imports-for-01)
+from Spark's SQLQueryTestSuite. Of the 5,758 queries, 3,987 expect rows
+and 1,771 expect errors. Query IDs retain the upstream statement numbers,
+including gaps for view setup and cleanup.
 
 To verify the conversion against a Spark v4.2.0 checkout, run the following
 from the crate directory.
@@ -63,9 +62,9 @@ by name. Both `run` and `reference` accept `--profile` and default to `full`.
 
 | Profile | Executions across all suites | What must match |
 | --- | ---: | --- |
-| `data` | 4,665 | Column count, types in column order and row contents |
-| `schema` | 4,665 | Everything in `data` plus recorded top-level column names |
-| `full` | 5,886 | Everything in `schema` plus Spark's expected SQL errors |
+| `data` | 6,691 | Column count, types in column order and row contents |
+| `schema` | 6,691 | Everything in `data` plus recorded top-level column names |
+| `full` | 8,646 | Everything in `schema` plus Spark's expected SQL errors |
 
 ```sh
 spark-sql-conformance run --profile data --format html -- ./my-engine > data.html
@@ -117,6 +116,11 @@ Return SQL errors as `Ok(Outcome::Failure { error, types })`. Use
 `Outcome::Unsupported` for missing engine features and
 `Outcome::RunnerError` if a single query could not run or its result could
 not be converted. Returning an outer `Err` stops the suite.
+
+For `apache_queries()`, the callback also receives `query.views`. Register
+them in order using each view's `name` and `sql`. Start with a clean
+session whenever the list changes, including when it becomes empty.
+Consecutive queries with identical views can reuse a session.
 
 Call `suite.with_profile(Profile::Data)` to borrow a filtered view. It
 supports `run`, `run_async` and `check_batch`. The original suite keeps
@@ -179,9 +183,8 @@ the answers. Here is a request shortened to one documented example.
 ```
 
 For each entry in `tables`, create a view with that name using the supplied
-SQL. The `registered` request omits `suite` and provides two tables. The
-`apache` request includes the view `t`. Return one observation per
-`(id, ansi)` pair in any order.
+SQL. The `registered` request omits `suite` and provides two tables.
+Return one observation per `(id, ansi)` pair in any order.
 
 ```json
 [
@@ -189,18 +192,47 @@ SQL. The `registered` request omits `suite` and provides two tables. The
 ]
 ```
 
+### Set up Apache views
+
+Apache cases supply their local inputs in an optional `views` array.
+An older executor that registers only the suite-wide `tables` will miss
+these inputs. For example, this case needs a view named `t`.
+
+```json
+{
+  "id": "typeCoercion/native/division.sql#2",
+  "ansi": true,
+  "sql": "SELECT cast(1 as tinyint) / cast(1 as tinyint) FROM t",
+  "views": [{"name":"t","sql":"SELECT 1"}]
+}
+```
+
+Treat a missing array as empty. Each list describes all the inputs for
+that query. When the list changes, clear the previous local views and
+register the new ones in array order. A later view can reference an earlier
+one. The same name can mean different things in different files. Applying
+this rule also makes a single `--case` run independent of earlier queries.
+
 ### Encode results
 
 - For `registered` and `apache`, return columns and rows in execution order.
   The checker accepts any row order for Apache queries without an outer
   `ORDER BY`. It always counts duplicates. Encode non-null cells as text,
   including decimal scale and lowercase booleans. Use base64 for binary data
-  and `YYYY-MM-DD` for dates. Use UTC for timestamps, with a space between date and time
-  and six fractional digits when microseconds are nonzero. Use JSON `null`
-  for SQL NULL. For `array<int>` and `array<timestamp>`, the cell is a
+  and `YYYY-MM-DD` for dates. Use UTC for timestamps, with a space between
+  date and time and six fractional digits when microseconds are nonzero.
+  Use JSON `null` for SQL NULL and `"NULL"` for the four-letter string.
+  Finite floats compare at their declared width, without a tolerance.
+  For `array<int>` and `array<timestamp>`, the cell is a
   compact JSON string such as `"[2,null,1]"`. Keep array elements in order.
   Write timestamp elements as quoted UTC strings in the same format as
   scalar timestamps.
+- For other Apache complex values, use Spark's `simpleString` type and
+  `HiveResult` text. Preserve field names, interval units, collation and
+  nested element order. For example, a `struct<a:int>` cell containing 1
+  has the text `{"a":1}`. Use `byte`, `short`, `integer` and `long` for
+  top-level integer types. The optional Arrow helper covers only a subset
+  of these Apache types. Return a `QueryResult` directly for other types.
 - For `documented`, return Spark JSON types in column order. The checker
   compares rows without regard to order and counts duplicates. Keep
   integers and booleans as JSON values. Encode decimals as strings, floats
@@ -212,8 +244,11 @@ SQL. The `registered` request omits `suite` and provides two tables. The
   Record UTC microseconds since the Unix epoch around query execution.
   You can send this field for every query. Rust callbacks time queries
   automatically.
-- For a SQL error, return the Spark condition in `error`. Include `types`
-  if the documented query resolved its types before it failed. If the
+- For a SQL error, return the Spark condition in `error`. Nine Apache
+  overflow cases have no structured condition. Return the underlying
+  `java.lang.ArithmeticException` for those cases, even if Spark wraps
+  it in a task failure. Include `types` if a documented query resolved
+  its types before it failed. If the
   engine lacks a feature or the program could not run a case, report the
   reason in `unsupported` or `runner_error`.
 
@@ -295,28 +330,33 @@ command requires every selected case to pass.
 ## Import Apache golden files
 
 Set `SPARK_SRC` to a Spark v4.2.0 checkout. From this crate's directory,
-pass paths relative to `sql-tests/inputs` to `--add`. You can repeat this
-example to reproduce the four files already in the suite.
+rebuild and verify the full 0.1 selection with Python 3.10 or later.
 
 ```sh
 sql_tests="$SPARK_SRC/sql/core/src/test/resources/sql-tests"
-python3 -B fixtures/import_apache.py "$sql_tests" --add \
-  null-propagation.sql window-with-aggregates.sql cte-nested.sql inline-table.sql
-python3 -B fixtures/import_apache.py "$sql_tests" --check
+python3 -B fixtures/import_apache.py "$sql_tests" --all-eligible
+python3 -B fixtures/apache_inventory.py --check "$sql_tests" --require-complete
 cargo run --locked -- reference --suite apache
 ```
 
-The importer reads each SQL input and its matching `.sql.out` file. It
-checks both against the reviewed hashes and matches every statement in
-sequence. It never runs SQL. If any file fails conversion, the batch stops
-before writing. For example, an empty output for a single string column
-could mean zero rows or one empty string. The importer reports that case
-for review.
-
+The importer checks hashes for the SQL input and golden output, then
+matches each statement in sequence. It selects the Java 21 output for
+`try_aggregates.sql`. A conversion failure stops the batch before writing.
 Review `fixtures/apache-files.txt` and `fixtures/apache.json` together.
-Each path appears once. Running the importer without flags rebuilds the
-fixture from the list. The last command above rebuilds the Rust CLI with
-the new fixture and runs it against PySpark 4.2.0.
+Without flags the importer rebuilds the current file list. Use `--add`
+with paths relative to `sql-tests/inputs` to add individual eligible files.
+
+The importer never executes SQL. The reviewed exceptions in
+`fixtures/apache_golden.py` recover information lost in Spark's text
+format, including blank strings, binary literals and trailing newlines
+in XML. The last command above independently executes the packaged SQL.
+
+The reference adapter runs the Apache suite in UTC with ANSI and TIME
+enabled. It uses two local workers, four shuffle partitions and the Java
+8 date and time API. It disables `ConvertToLocalRelation` to match the
+[Spark test session](https://github.com/apache/spark/blob/v4.2.0/sql/core/src/test/scala/org/apache/spark/sql/test/SharedSparkSession.scala#L83-L94).
+Changing partitioning or folding the sample inputs early can affect seeded
+random values and floating-point aggregates.
 
 ## Track Apache imports for 0.1
 
@@ -341,8 +381,8 @@ Seven Java 21 output variants share their default file's entry.
 Count a file only when the suite includes every query exactly once,
 including queries that should raise errors. A file stays pending when
 the importer cannot represent a result yet. Files that need shared test
-tables, special session settings, other scripts or additional commands
-are examples of deferred work. The inventory measures imports only.
+tables, per-file configuration changes, other scripts or additional
+commands are examples of deferred work. The inventory measures imports only.
 Use `reference` to check answers against PySpark.
 
 To check the inventory and packaged answers against a Spark v4.2.0

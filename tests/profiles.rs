@@ -69,6 +69,27 @@ fn profiles_select_by_spark_outcome_before_execution() -> Result<(), Box<dyn Err
 }
 
 #[test]
+fn apache_float_results_match_only_at_the_declared_width() -> Result<(), Box<dyn Error>> {
+    let mut suite = apache_queries()?;
+    suite
+        .cases
+        .retain(|case| case.id == "vector-distance.sql#1");
+    assert_eq!(suite.cases.len(), 1);
+    let check = |value: &str| {
+        suite.with_profile(Profile::Data).run(|_| {
+            let result = serde_json::from_value(json!({
+                "schema":[{"name":"similarity", "type":"float"}],
+                "rows":[[value]]
+            }))?;
+            Ok::<_, serde_json::Error>(Outcome::Success { result })
+        })
+    };
+    assert_eq!(check("0.9746319055557251")?.passed(), 1);
+    assert_eq!(check("0.9746318459510803")?.passed(), 0);
+    Ok(())
+}
+
+#[test]
 fn apache_rows_preserve_duplicates_and_nested_order_in_every_profile() -> Result<(), Box<dyn Error>>
 {
     let mut suite = apache_queries()?;

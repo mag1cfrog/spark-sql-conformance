@@ -115,7 +115,7 @@ impl Coverage {
                     serde_json::to_string_pretty(&o.outcome).expect("serializable observation")
                 });
                 details.push(json!({
-                    "id": case.id, "ansi": case.ansi, "sql": case.sql,
+                    "id": case.id, "ansi": case.ansi, "sql": case.sql, "views": case.views,
                     "expected": expected, "actual": observed, "expected_error": error,
                     "window_us": actual.and_then(|o| o.window_us),
                     "column_names_only": names_only, "failure": failure,

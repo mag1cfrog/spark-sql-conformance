@@ -127,15 +127,33 @@ fn result_rows(
     actual: &QueryResult,
     unordered: bool,
 ) -> Option<Difference> {
-    if unordered && expected.rows.len() == actual.rows.len() && expected.rows != actual.rows {
-        // Sort whole rows. Duplicates and the order inside array cells matter.
-        let mut left = expected.rows.clone();
-        let mut right = actual.rows.clone();
-        left.sort_unstable();
-        right.sort_unstable();
-        return rows(&left, &right);
+    if expected.rows == actual.rows {
+        return None;
     }
-    rows(&expected.rows, &actual.rows)
+    let canonical = |result: &QueryResult| {
+        let mut rows = result.rows.clone();
+        // Spark and clients that widen floats before printing can encode
+        // the same bits differently. Round trip at the declared width.
+        for row in &mut rows {
+            for (cell, column) in row.iter_mut().zip(&result.schema) {
+                let Some(text) = cell else { continue };
+                let number = match column.data_type.as_str() {
+                    "float" => text.parse::<f32>().ok().map(f64::from),
+                    "double" => text.parse::<f64>().ok(),
+                    _ => None,
+                };
+                if let Some(n) = number.filter(|n| n.is_finite()) {
+                    *text = n.to_string();
+                }
+            }
+        }
+        if unordered {
+            // Sort whole rows. Duplicates and array element order matter.
+            rows.sort_unstable();
+        }
+        rows
+    };
+    rows(&canonical(expected), &canonical(actual))
 }
 
 fn named(expected: &QueryResult, actual: &QueryResult, unordered: bool) -> Option<Difference> {

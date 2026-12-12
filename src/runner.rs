@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Case, Expectation, Profile, Report, Suite};
+use crate::{Case, Expectation, Profile, Report, Suite, View};
 
 /// The only per-query input exposed to an executor.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -14,6 +14,10 @@ pub struct Query<'a> {
     pub id: &'a str,
     pub ansi: bool,
     pub sql: &'a str,
+    /// Install in order. Replace the previous set whenever this slice changes,
+    /// including when it becomes empty. Identical sets may share a session.
+    #[serde(skip_serializing_if = "<[View]>::is_empty")]
+    pub views: &'a [View],
 }
 
 impl<T> Case<T> {
@@ -23,6 +27,7 @@ impl<T> Case<T> {
             id: &self.id,
             ansi: self.ansi,
             sql: &self.sql,
+            views: &self.views,
         }
     }
 }

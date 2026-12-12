@@ -23,7 +23,11 @@ def adapter(mode):
     batch = json.load(sys.stdin)
     # Option-like arguments after the program must reach the child unchanged.
     assert sys.argv[3:] == ["--suite", "child argument"]
-    assert all(set(q) == {"id", "sql", "ansi"} for q in batch["cases"])
+    for q in batch["cases"]:
+        assert set(q) - {"views"} == {"id", "sql", "ansi"}
+        if "views" in q:
+            assert batch["suite"] == "apache" and q["views"]
+            assert all(set(v) == {"name", "sql"} for v in q["views"])
     if mode == "crash":
         print("engine stopped", file=sys.stderr)
         sys.exit(9)
@@ -185,6 +189,18 @@ class Cli(unittest.TestCase):
                 self.assertEqual(second["failure"]["kind"], "value_mismatch")
             else:
                 self.assertIn("</script><em>", json.loads(first["actual"])["unsupported"])
+
+    def test_filtered_apache_case_keeps_local_inputs_without_setup_statements(self):
+        for name, views in [("cross-join.sql#12", ["nt1", "nt2", "A", "B", "C", "D"]),
+                            ("csv-functions.sql#16", [])]:
+            result = self.run_cli("run", "--format", "html", "--case", name, "--profile", "data", "--")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            payload = result.stdout.split('id="report">', 1)[1].split("</script>", 1)[0]
+            suite, = json.loads(payload)["suites"]
+            self.assertEqual(suite["tables"], {})
+            case, = suite["cases"]
+            self.assertEqual([v["name"] for v in case["views"]], views)
+            self.assertEqual(case["id"], name)
 
     def test_matching_sql_error_has_its_own_count(self):
         result = self.run_cli("run", "--case", "try_element_at.sql#1", "--format", "json",

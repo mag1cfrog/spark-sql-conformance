@@ -39,34 +39,64 @@ class GoldenImport(unittest.TestCase):
         data = answer("struct<ilike(a\nb, a_b):boolean>", "NULL")
         self.assertEqual(data["result"]["rows"], [[None]])
 
-    def test_share_the_leading_view_and_keep_statement_numbers(self):
-        view = "CREATE TEMPORARY VIEW t AS SELECT 1"
-        query = "SELECT 1 FROM t"
-        source = f"--\n{view};\n{query};"
-        golden = (
-            HEADER + view + "\n-- !query schema\nstruct<>\n-- !query output\n"
-            "\n\n\n-- !query\n" + query + "\n-- !query schema\nstruct<1:int>\n-- !query output\n1\n"
-        )
-        tables = {}
-        for name in ["first", "second"]:
-            case, = convert(name, source, golden, tables)
-            self.assertEqual(case["id"], f"{name}.sql#2")
-            self.assertEqual(case["sql"], query)
-        self.assertEqual(tables, {"t": "SELECT 1"})
+    def test_views_are_ordered_local_inputs_and_never_scored(self):
+        def cases(blocks):
+            source = "\n".join(q + ";" for q, _ in blocks)
+            golden = HEADER + "\n\n\n-- !query\n".join(
+                q + "\n-- !query schema\n" + ("struct<>" if not out else "struct<i:int>")
+                + "\n-- !query output\n" + out for q, out in blocks
+            ) + "\n"
+            return list(convert("views", source, golden))
 
-        for text, result, inputs in [
-            (source, golden, {"t": "SELECT 2"}),
-            (source, golden.replace("struct<>", "struct<i:int>"), {}),
-            (source, golden.replace(view, "SELECT 1"), {}),
-            (source.replace("SELECT 1;", "SELECT 2;"), golden, {}),
-            (f"{query};\n{view};", golden, {}),
-            (source.replace(view, "DROP VIEW t"), golden, {}),
-            (source, golden, None),
-        ]:
-            with self.subTest(text=text, inputs=inputs), self.assertRaises(ValueError):
-                list(convert("test", text, result, inputs))
+        query = ("SELECT 1", "1")
+        a = ("CREATE TEMP VIEW a(i) AS VALUES (1)", "")
+        b = ("CREATE TEMPORARY VIEW b AS SELECT i FROM a", "")
+        drop = ("DROP VIEW IF EXISTS b", "")
+        first, both, last = cases([query, a, b, ("SELECT i FROM b", "1"), drop, query])
+        self.assertNotIn("views", first)
+        self.assertEqual(both["id"], "views.sql#4")
+        self.assertEqual(both["sql"], "SELECT i FROM b")
+        self.assertEqual(both["views"], [
+            {"name": "a", "sql": "SELECT * FROM (VALUES (1)) AS sample(i)"},
+            {"name": "b", "sql": "SELECT i FROM a"},
+        ])
+        self.assertEqual(last["views"], both["views"][:1])
+        self.assertNotIn("views", cases([query])[0])
+        with self.assertRaisesRegex(ValueError, "view changed"):
+            cases([a, ("CREATE TEMP VIEW a AS SELECT 2", ""), query])
+        with self.assertRaisesRegex(ValueError, "invalid view result"):
+            cases([(a[0], "1"), query])
+
+    def test_lossy_golden_text_preserves_actual_bytes_and_row_counts(self):
+        for number, raw, expected in [(3, "i\ufffd\x1d", "abcd"), (4, "i\ufffd", "abc="),
+                                      (16, "", "ICA="), (21, "\ufffd", "/w=="), (29, "\n\ufffd", "Crw=")]:
+            case = answer("struct<x:binary>", raw, f"try-string-functions.sql#{number}")
+            self.assertEqual(case["result"]["rows"], [[expected]])
+        with self.assertRaisesRegex(ValueError, "binary literal"):
+            answer("struct<x:binary>", "different", "try-string-functions.sql#16")
+        for key, rows in [("random.sql#67", [[""]]), ("keywords.sql#2", [])]:
+            self.assertEqual(answer("struct<x:string>", "", key)["result"]["rows"], rows)
+        schema = "struct<keyword:string,reserved:boolean>"
+        self.assertEqual(answer(schema, "NULL\tfalse", "keywords.sql#1")["result"]["rows"],
+                         [["NULL", "false"]])
+        self.assertEqual(answer(schema, "NULL\tfalse", "other.sql#1")["result"]["rows"],
+                         [[None, "false"]])
+        self.assertEqual(answer("struct<x:string>", "<tag/>", "xml-functions.sql#1")["result"]["rows"],
+                         [["<tag/>\n"]])
+
+    def test_rich_types_preserve_nested_names_and_golden_text(self):
+        schema = "struct<cast(x, y):struct<x:array<struct<a:int>>,m:map<int,string>>,n:interval day to second>"
+        text = '{"x":[{"a":1}],"m":{1:"x"}}\t1 00:00:00.000000000'
+        result = answer(schema, text)["result"]
+        self.assertEqual(result["schema"], [
+            {"name": "cast(x, y)", "type": "struct<x:array<struct<a:int>>,m:map<int,string>>"},
+            {"name": "n", "type": "interval day to second"},
+        ])
+        self.assertEqual(result["rows"], [text.split("\t")])
 
     def test_error_class_is_required(self):
+        self.assertEqual(answer("struct<>", "java.lang.ArithmeticException\nOverflow"),
+                         {"error": "java.lang.ArithmeticException"})
         message = 'org.apache.spark.SparkRuntimeException\n{"errorClass":"INVALID_INDEX_OF_ZERO"}'
         self.assertEqual(answer("struct<>", message), {"error": "INVALID_INDEX_OF_ZERO"})
         with self.assertRaises(ValueError):
@@ -111,13 +141,14 @@ class GoldenImport(unittest.TestCase):
             root = Path(tmp)
             script = root / "import_apache.py"
             shutil.copyfile(Path(__file__).with_name(script.name), script)
+            shutil.copyfile(Path(__file__).with_name("apache_golden.py"), root / "apache_golden.py")
             for directory in ("inputs", "results"):
                 (root / directory).mkdir()
             selection = root / "apache-files.txt"
             fixture = root / "apache.json"
             selection.write_text("one.sql\n", encoding="utf-8")
             files = {}
-            for name, value, typ in [("one", "1", "int"), ("two", "2", "int"), ("bad", "3", "map<int,int>")]:
+            for name, value, typ in [("one", "1", "int"), ("two", "2", "int"), ("bad", "3", "unknown")]:
                 source = f"SELECT {value};"
                 golden = (HEADER + f"SELECT {value}\n-- !query schema\nstruct<c:{typ}>"
                           f"\n-- !query output\n{value}\n")
@@ -143,6 +174,7 @@ class GoldenImport(unittest.TestCase):
             self.assertEqual([c["id"] for c in json.loads(both)["cases"]], ["one.sql#1", "two.sql#1"])
             run("--add", "two.sql")
             run("--check")
+            self.assertIn("bad.sql#1", run("--all-eligible", code=2))
             self.assertEqual(fixture.read_bytes(), both)
             (root / "inputs/two.sql").write_text("SELECT 3;", encoding="utf-8")
             self.assertIn("differs", run("--check", code=2))
@@ -159,7 +191,7 @@ class GoldenImport(unittest.TestCase):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 list(convert("test", source, golden))
         for schema, output in [
-            ("struct<a:array<string>>", "[x]"), ("struct<a:int>", "1\n2\t3"),
+            ("struct<a:array<string>", "[x]"), ("struct<a:int>", "1\n2\t3"),
             ("struct<a:array<int>>", "[x]"), ("struct<a:void>", "x"), ("struct<a:string>", ""),
         ]:
             with self.subTest(schema=schema), self.assertRaises(ValueError):
