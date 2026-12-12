@@ -2,7 +2,8 @@ spark-sql-conformance
 
 fixtures/apache.json contains SQL and expected results converted from the
 Apache Spark v4.2.0 SQLQueryTestSuite inputs and golden files. The conversion
-keeps the SQL, normalizes scalar type names and records Spark error conditions.
+keeps the query text, turns one shared view into a table input, normalizes
+scalar type names and records Spark error conditions.
 https://github.com/apache/spark/tree/v4.2.0/sql/core/src/test/resources/sql-tests
 
 Apache Spark

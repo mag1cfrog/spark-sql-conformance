@@ -18,17 +18,20 @@ spark-sql-conformance reference --format json > reference.json
 
 The binary includes the PySpark script and all three suites. Once installed,
 you can run it outside the checkout. A full reference run should pass all
-3,111 executions, including cases where Spark raises the expected SQL error.
+5,419 executions, including cases where Spark raises the expected SQL error.
 
 | Suite | Executions | What the suite checks |
 | --- | ---: | --- |
 | `registered` | 24 | 12 queries over two input tables, with ANSI mode off and on |
 | `documented` | 2,864 | 1,432 documented examples in both ANSI modes |
-| `apache` | 223 | Standalone queries from 9 Apache Spark golden files, with ANSI mode on |
+| `apache` | 2,531 | Queries from 19 Apache Spark golden files, with ANSI mode on |
 
 Both `reference` and `run` default to `--suite all`. The Apache selection
-covers part of Spark's SQLQueryTestSuite. To check the conversion against a
-Spark v4.2.0 checkout, run the following from the crate directory.
+covers part of Spark's SQLQueryTestSuite. Seven files start with a
+temporary view. The suite supplies the view as an input and keeps the
+original statement numbers, so the first query in those files is `#2`.
+To verify the conversion against a Spark v4.2.0 checkout, run the following
+from the crate directory.
 
 ```sh
 python3 fixtures/import_apache.py "$SPARK_SRC/sql/core/src/test/resources/sql-tests" --check
@@ -108,9 +111,10 @@ the answers. Here is a request shortened to one documented example.
 }
 ```
 
-For `registered`, the request omits `suite` and provides a map of table
-names to SQL queries in `tables`. Create a view for each entry. For all
-suites, return one observation per `(id, ansi)` pair in any order.
+For each entry in `tables`, create a view with that name using the supplied
+SQL. The `registered` request omits `suite` and provides two tables. The
+`apache` request includes the view `t`. Return one observation per
+`(id, ansi)` pair in any order.
 
 ```json
 [

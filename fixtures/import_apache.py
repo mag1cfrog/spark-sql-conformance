@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 TARGET = Path(__file__).with_name("apache.json")
-# Complete, standalone files in Spark's default ANSI profile. Each statement
+# Complete files in Spark's default ANSI profile. Each statement
 # fits on one line, and each success returns exactly one row of scalar values.
 FILES = (
     "ceil-floor-with-scale-param",
@@ -19,6 +19,16 @@ FILES = (
     "runtime-replaceable-edge-cases",
     "try_element_at",
     "url-functions",
+    "map",
+    "try_reflect",
+    "typeCoercion/native/arrayJoin",
+    "typeCoercion/native/binaryComparison",
+    "typeCoercion/native/booleanEquality",
+    "typeCoercion/native/decimalPrecision",
+    "typeCoercion/native/division",
+    "typeCoercion/native/inConversion",
+    "typeCoercion/native/promoteStrings",
+    "typeCoercion/native/windowFrameCoercion",
 )
 TYPE_NAMES = {"tinyint": "byte", "smallint": "short", "int": "integer", "bigint": "long"}
 # Expressions in field names can contain commas, colons, tabs and newlines.

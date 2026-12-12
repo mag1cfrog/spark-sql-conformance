@@ -23,8 +23,10 @@ pub fn registered_queries() -> serde_json::Result<Suite> {
     serde_json::from_str(include_str!("../fixtures/registered-queries.json"))
 }
 
-/// Standalone queries from Apache Spark v4.2.0's SQLQueryTestSuite.
-/// Each ID gives the file name and one-based statement number.
+/// Read-only queries from Apache Spark v4.2.0's SQLQueryTestSuite.
+/// Register the input view in `tables` before executing the queries. Each
+/// ID gives the relative file path and one-based statement number, including
+/// any leading view definition in the original file.
 /// Reproduce with `python3 fixtures/import_apache.py PATH_TO_SQL_TESTS --check`.
 pub fn apache_queries() -> serde_json::Result<Suite<Outcome<QueryResult>>> {
     serde_json::from_str(include_str!("../fixtures/apache.json"))
@@ -111,12 +113,19 @@ mod tests {
         let suite = apache_queries()?;
         assert_eq!(suite.spark_version, "4.2.0");
         assert_eq!(suite.timezone, "UTC");
-        assert!(suite.tables.is_empty());
+        assert_eq!(
+            suite.tables,
+            BTreeMap::from([("t".into(), "SELECT 1".into())])
+        );
         let mut files = BTreeMap::new();
         let mut errors = 0;
         for case in &suite.cases {
             let (file, _) = case.id.split_once('#').unwrap_or_default();
-            let index = files.entry(file).or_insert(0);
+            // The first statement of seven coercion files creates view t.
+            let has_view =
+                file.starts_with("typeCoercion/native/") && !file.ends_with("/arrayJoin.sql");
+            let index = files.entry(file).or_insert(usize::from(has_view));
+            assert!(case.sql.to_ascii_uppercase().starts_with("SELECT "));
             *index += 1;
             assert_eq!(case.id, format!("{file}#{index}"));
             assert!(case.ansi);
@@ -134,7 +143,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((files.len(), suite.cases.len(), errors), (9, 223, 35));
+        assert_eq!((files.len(), suite.cases.len(), errors), (19, 2531, 815));
         Ok(())
     }
 
