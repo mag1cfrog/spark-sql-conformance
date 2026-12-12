@@ -9,10 +9,10 @@ mod runner;
 
 #[cfg(feature = "arrow")]
 pub use arrow::FromArrow;
-pub use compare::Expectation;
+pub use compare::{Expectation, Profile};
 pub use documented::{TypedRows, documented_examples};
 pub use report::{Failure, FailureKind, Report, Summary};
-pub use runner::{Observation, Outcome, Query};
+pub use runner::{Observation, Outcome, ProfiledSuite, Query};
 
 use std::collections::BTreeMap;
 

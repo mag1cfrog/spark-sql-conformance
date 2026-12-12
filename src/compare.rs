@@ -2,10 +2,41 @@
 
 use std::fmt::Debug;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{Case, FailureKind, Outcome, QueryResult, TypedRows};
+
+/// Which Spark cases to execute and how to compare their results.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    /// Successful Spark queries. Compare types and rows by position, ignoring
+    /// only top-level column names.
+    Data,
+    /// Successful Spark queries, including names where Spark recorded them.
+    Schema,
+    /// All queries, including expected SQL errors and their conditions.
+    #[default]
+    Full,
+}
+
+impl std::fmt::Display for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Data => "data",
+            Self::Schema => "schema",
+            Self::Full => "full",
+        })
+    }
+}
+
+impl Profile {
+    /// Decide from Spark's expectation, before sending SQL to an executor.
+    pub fn includes<E: Expectation>(self, case: &Case<E>) -> bool {
+        self == Self::Full || !case.expected.expects_error()
+    }
+}
 
 pub(crate) type Difference = (FailureKind, String);
 
@@ -25,6 +56,16 @@ pub trait Expectation: Debug + Sized {
         window_us: Option<[u64; 2]>,
     ) -> bool {
         Self::difference(case, actual, window_us).is_none()
+    }
+
+    /// Compare data by position. Formats without output labels use their
+    /// usual type, row and time-window checks.
+    fn data_difference(
+        case: &Case<Self>,
+        actual: &Outcome<Self::Output>,
+        window_us: Option<[u64; 2]>,
+    ) -> Option<(FailureKind, String)> {
+        Self::difference(case, actual, window_us)
     }
 
     /// Return the first difference, with one-based column and row numbers.
@@ -85,6 +126,26 @@ fn named(expected: &QueryResult, actual: &QueryResult) -> Option<Difference> {
     columns(&expected.schema, &actual.schema).or_else(|| rows(&expected.rows, &actual.rows))
 }
 
+fn by_position(expected: &QueryResult, actual: &QueryResult) -> Option<Difference> {
+    if expected.schema.len() != actual.schema.len() {
+        return columns(&expected.schema, &actual.schema);
+    }
+    for (i, (a, b)) in expected.schema.iter().zip(&actual.schema).enumerate() {
+        if a.data_type != b.data_type {
+            return Some((
+                FailureKind::TypeMismatch,
+                format!(
+                    "column {} expected type {}, got {}",
+                    i + 1,
+                    a.data_type,
+                    b.data_type
+                ),
+            ));
+        }
+    }
+    rows(&expected.rows, &actual.rows)
+}
+
 fn compare_success<T>(
     expected: &T,
     actual: &Outcome<T>,
@@ -137,6 +198,14 @@ impl Expectation for QueryResult {
     ) -> Option<Difference> {
         compare_success(&case.expected, actual, named)
     }
+
+    fn data_difference(
+        case: &Case<Self>,
+        actual: &Outcome<QueryResult>,
+        _: Option<[u64; 2]>,
+    ) -> Option<Difference> {
+        compare_success(&case.expected, actual, by_position)
+    }
 }
 
 impl Expectation for Outcome<QueryResult> {
@@ -148,6 +217,14 @@ impl Expectation for Outcome<QueryResult> {
 
     fn difference(case: &Case<Self>, actual: &Self, _: Option<[u64; 2]>) -> Option<Difference> {
         compare(&case.expected, actual, named)
+    }
+
+    fn data_difference(
+        case: &Case<Self>,
+        actual: &Outcome<QueryResult>,
+        _: Option<[u64; 2]>,
+    ) -> Option<Difference> {
+        compare(&case.expected, actual, by_position)
     }
 }
 

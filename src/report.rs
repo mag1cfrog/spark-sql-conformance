@@ -6,7 +6,7 @@ use std::fmt;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{Case, Expectation, Outcome};
+use crate::{Case, Expectation, Outcome, Profile};
 
 /// Each failed case contributes to exactly one category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -95,6 +95,7 @@ impl Summary {
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
 pub struct Report {
+    profile: Profile,
     total: usize,
     failures: Vec<Failure>,
 }
@@ -103,10 +104,16 @@ impl<'de> Deserialize<'de> for Report {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct View {
+            #[serde(default)]
+            profile: Profile,
             summary: Summary,
             failures: Vec<Failure>,
         }
-        let View { summary, failures } = View::deserialize(deserializer)?;
+        let View {
+            profile,
+            summary,
+            failures,
+        } = View::deserialize(deserializer)?;
         let total = summary.total;
         if failures.len() > total {
             return Err(D::Error::custom("more failures than cases"));
@@ -120,7 +127,11 @@ impl<'de> Deserialize<'de> for Report {
                 )));
             }
         }
-        let report = Self { total, failures };
+        let report = Self {
+            profile,
+            total,
+            failures,
+        };
         if !summary.matches_reports([&report]) {
             return Err(D::Error::custom("summary does not match failures"));
         }
@@ -132,10 +143,12 @@ impl Serialize for Report {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct View<'a> {
+            profile: Profile,
             summary: Summary,
             failures: &'a [Failure],
         }
         View {
+            profile: self.profile,
             summary: self.summary(),
             failures: self.failures(),
         }
@@ -144,11 +157,17 @@ impl Serialize for Report {
 }
 
 impl Report {
-    pub(crate) fn new(total: usize) -> Self {
+    pub(crate) fn new(profile: Profile, total: usize) -> Self {
         Self {
+            profile,
             total,
             failures: Vec::new(),
         }
+    }
+
+    /// The selection and comparison rules used to produce this report.
+    pub fn profile(&self) -> Profile {
+        self.profile
     }
 
     pub fn total(&self) -> usize {
@@ -177,9 +196,14 @@ impl Report {
         actual: Option<&Outcome<E::Output>>,
         window_us: Option<[u64; 2]>,
     ) {
+        let compare = if self.profile == Profile::Data {
+            E::data_difference
+        } else {
+            E::difference
+        };
         let (kind, reason) = match actual {
             None => (FailureKind::RunnerError, "missing result".to_owned()),
-            Some(outcome) => match E::difference(case, outcome, window_us) {
+            Some(outcome) => match compare(case, outcome, window_us) {
                 None => return,
                 Some(difference) => difference,
             },

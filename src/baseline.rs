@@ -5,19 +5,21 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use spark_sql_conformance::{FailureKind, Suite, Summary};
+use spark_sql_conformance::{FailureKind, Profile, Suite, Summary};
 
 use super::{REPORT_VERSION, SuiteReport};
 
 #[derive(Deserialize)]
 pub(super) struct Baseline {
     report_version: u32,
+    #[serde(default)]
+    profile: Profile,
     suites: Vec<SuiteReport>,
     summary: Summary,
 }
 
 impl Baseline {
-    pub(super) fn load(path: &Path) -> Result<Self, String> {
+    pub(super) fn load(path: &Path, profile: Profile) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let saved: Self =
             serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -27,9 +29,18 @@ impl Baseline {
                 saved.report_version
             ));
         }
+        if saved.profile != profile {
+            return Err(format!(
+                "baseline uses profile {}, requested {profile}",
+                saved.profile
+            ));
+        }
         let mut names = BTreeSet::new();
         let mut total = 0usize;
         for s in &saved.suites {
+            if s.report.profile() != profile {
+                return Err(format!("inconsistent profile in baseline suite {}", s.name));
+            }
             if !names.insert(&s.name) {
                 return Err(format!("duplicate suite {}", s.name));
             }

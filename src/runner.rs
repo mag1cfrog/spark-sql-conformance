@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Case, Expectation, Report, Suite};
+use crate::{Case, Expectation, Profile, Report, Suite};
 
 /// The only per-query input exposed to an executor.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -76,8 +76,12 @@ fn query_window(start: SystemTime) -> Option<[u64; 2]> {
 }
 
 impl<E: Expectation> Suite<E> {
-    fn report(&self) -> Report {
-        Report::new(self.cases.len())
+    /// Select a comparison profile without modifying the original suite.
+    pub fn with_profile(&self, profile: Profile) -> ProfiledSuite<'_, E> {
+        ProfiledSuite {
+            suite: self,
+            profile,
+        }
     }
 
     /// Run each case once, in order. Set up the session time zone and input
@@ -88,10 +92,60 @@ impl<E: Expectation> Suite<E> {
     /// An outer `Err` stops the run and preserves the caller's error.
     pub fn run<Err>(
         &self,
+        execute: impl FnMut(Query<'_>) -> Result<Outcome<E::Output>, Err>,
+    ) -> Result<Report, Err> {
+        self.with_profile(Profile::Full).run(execute)
+    }
+
+    /// Like [Self::run], with a callback that can borrow a mutable session
+    /// across an await. The caller supplies the async runtime.
+    pub async fn run_async<Err>(
+        &self,
+        execute: impl AsyncFnMut(Query<'_>) -> Result<Outcome<E::Output>, Err>,
+    ) -> Result<Report, Err> {
+        self.with_profile(Profile::Full).run_async(execute).await
+    }
+
+    /// Check an unordered batch from an external executor. The batch times
+    /// bound any query timestamps reported by that executor.
+    pub fn check_batch(
+        &self,
+        observations: &[Observation<E::Output>],
+        start: SystemTime,
+        end: SystemTime,
+    ) -> Result<Report, String> {
+        self.with_profile(Profile::Full)
+            .check_batch(observations, start, end)
+    }
+}
+
+/// A view that uses the same selection for callbacks and external batches.
+pub struct ProfiledSuite<'a, E> {
+    suite: &'a Suite<E>,
+    profile: Profile,
+}
+
+impl<'a, E: Expectation> ProfiledSuite<'a, E> {
+    /// The cases to send to an executor, in fixture order. Send [Case::query]
+    /// for each case to keep the reference answers private.
+    pub fn cases(&self) -> impl Iterator<Item = &'a Case<E>> {
+        self.suite
+            .cases
+            .iter()
+            .filter(|case| self.profile.includes(case))
+    }
+
+    fn report(&self) -> Report {
+        Report::new(self.profile, self.cases().count())
+    }
+
+    /// Like [Suite::run], executing only the selected cases.
+    pub fn run<Err>(
+        &self,
         mut execute: impl FnMut(Query<'_>) -> Result<Outcome<E::Output>, Err>,
     ) -> Result<Report, Err> {
         let mut report = self.report();
-        for case in &self.cases {
+        for case in self.cases() {
             let start = SystemTime::now();
             let outcome = execute(case.query())?;
             report.record(case, Some(&outcome), query_window(start));
@@ -106,7 +160,7 @@ impl<E: Expectation> Suite<E> {
         mut execute: impl AsyncFnMut(Query<'_>) -> Result<Outcome<E::Output>, Err>,
     ) -> Result<Report, Err> {
         let mut report = self.report();
-        for case in &self.cases {
+        for case in self.cases() {
             let start = SystemTime::now();
             let outcome = execute(case.query()).await?;
             report.record(case, Some(&outcome), query_window(start));
@@ -138,7 +192,7 @@ impl<E: Expectation> Suite<E> {
             }
         }
         let mut report = self.report();
-        for case in &self.cases {
+        for case in self.cases() {
             let obs = results.remove(&(case.id.as_str(), case.ansi));
             report.record(case, obs.map(|o| &o.outcome), obs.and_then(|o| o.window_us));
         }

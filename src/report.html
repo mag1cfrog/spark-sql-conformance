@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Spark SQL conformance</title>
+<style>
+* { box-sizing: border-box }
+body { background: #f2f6f6; color: #173441; font: 15px/1.5 system-ui,sans-serif; font-variant-numeric: tabular-nums }
+main { max-width: 1100px; margin: 28px auto; padding: 0 8px }
+header, nav, form, .scores { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+header, nav { justify-content: space-between }
+h1 { font-size: 26px; margin: 0 }
+h2 { font-size: 17px; margin: 0 }
+p { margin: 6px 0 }
+section { background: white; border: 1px solid #d4dfdf; border-radius: 12px; margin: 18px 0 }
+.scores { align-items: stretch; gap: 0 }
+.scores div { flex: 1 1 190px; padding: 16px 20px }
+strong { display: block; font-size: 30px; color: #066859 }
+small, .muted { color: #48616c; font-size: 13px }
+.pad, form, nav { padding: 14px 20px }
+form { padding-top: 0 }
+button, select, input { font: inherit; min-width: 0; max-width: 100%; border: 1px solid #aec4c8;
+    padding: 7px 10px; border-radius: 7px; background: white; color: inherit }
+input { flex: 1 1 230px }
+summary, select, button { cursor: pointer }
+summary:hover, button:enabled:hover, details[open] > summary { background: #edf6f4 }
+button:disabled { opacity: .45; cursor: default }
+details, nav { border-top: 1px solid #d4dfdf }
+summary { padding: 12px 20px; overflow-wrap: anywhere }
+.tag { display: inline-block; font: 600 13px/1.6 system-ui; padding: 2px 8px; margin-right: 10px;
+    border-radius: 6px; color: #066859; background: #e1f4ed }
+.fail { color: #982e20; background: #fef0e9 }
+code,pre { font: 13px/1.55 ui-monospace,monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+summary code { display: block; margin: 6px 0 0 18px }
+pre { background: #f1f5f6; padding: 10px; border-radius: 6px; max-height: 360px; overflow: auto }
+.pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px }
+@media (max-width: 630px) { .pair { grid-template-columns: 1fr } .pad, nav, summary { padding: 12px } }
+</style>
+<main>
+<header><h1>Spark SQL conformance</h1><b id="profile"></b></header>
+<section class="scores" id="scores"></section>
+<div id="rules"></div>
+<section>
+<header class="pad"><h2>Query results</h2><small id="count" aria-live="polite"></small></header>
+<form id="filters">
+<input type="search" id="search" placeholder="Search SQL, case ID or failure" aria-label="Search query results">
+<select id="status" aria-label="Result"></select>
+<select id="suite" aria-label="Suite"><option value="">All suites</option></select>
+<select id="ansi" aria-label="ANSI setting">
+<option value="">Both ANSI settings</option><option value="true">ANSI on</option><option value="false">ANSI off</option>
+</select>
+<button type="button" id="clearFilters">Reset</button>
+</form>
+<div id="cases"></div>
+<nav><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></nav>
+</section>
+</main>
+<script type="application/json" id="report">__REPORT__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const {profile, summary, row_comparison: rows, suites, comparison} = JSON.parse(el("report").textContent);
+const fmt = n => n.toLocaleString("en-US");
+function add(parent, tag, text, cls = "") {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.className = cls;
+    parent.append(node);
+    return node;
+}
+function score(label, passed, total) {
+    const box = add(el("scores"), "div", label);
+    add(box, "strong", total ? (100 * passed / total).toFixed(2) + "%" : "N/A");
+    add(box, "small", fmt(passed) + " / " + fmt(total) + " passed");
+}
+el("profile").textContent = "Spark " + suites[0].spark_version + " / " + profile + " profile";
+if (profile === "full") score("Full", summary.passed, summary.total);
+if (profile === "schema") score("Schema", rows.schema_passed, rows.total);
+score("Data", rows.data_passed, rows.total);
+if (profile !== "schema") score("Schema", rows.schema_passed, rows.total);
+const names = add(el("scores"), "div", "Column names only");
+add(names, "strong", fmt(rows.column_names_only));
+add(names, "small", "Pass data, fail schema");
+if (profile !== "full") {
+    const failed = add(el("scores"), "div", "Failed in " + profile);
+    add(failed, "strong", fmt(summary.total - summary.passed));
+    add(failed, "small", fmt(summary.error_mismatch + summary.unsupported) + " rejected or unsupported");
+}
+add(el("rules"), "p", "Data compares types and rows by column position. Schema also checks top-level names where recorded. Both count errors and unsupported queries as failures when Spark returned rows.");
+add(el("rules"), "p", profile === "full" ? "Full also checks expected SQL errors and their conditions." :
+    "Queries that Spark rejected were excluded before execution.", "muted");
+if (comparison) {
+    const c = comparison;
+    add(el("rules"), "p", "Baseline / " + c.regressions.length + " regressions, " +
+        c.changed_failures.length + " changed failures, " + c.fixes.length + " fixes, " +
+        c.unchanged_failures + " unchanged failures.");
+}
+const cases = suites.flatMap(s => {
+    el("suite").add(new Option(s.name, s.name));
+    return s.cases.map(q => ({...q, suite: s.name, tables: s.tables}));
+});
+const labels = {
+    all: "All results", failed: "Failed", passed: "Passed", names: "Column names only",
+    type_mismatch: "Type or schema mismatch", value_mismatch: "Value mismatch",
+    error_mismatch: profile === "full" ? "SQL error mismatch" : "Query failed", unsupported: "Unsupported", runner_error: "Runner error"
+};
+function matches(q, status) {
+    if (status === "all") return true;
+    if (status === "failed") return !!q.failure;
+    if (status === "passed") return !q.failure;
+    if (status === "names") return q.column_names_only;
+    return q.failure?.kind === status;
+}
+for (const [key, label] of Object.entries(labels)) {
+    const n = cases.filter(q => matches(q, key)).length;
+    if (n) el("status").add(new Option(label + " (" + fmt(n) + ")", key));
+}
+function renderCase(q) {
+    const details = add(el("cases"), "details", "");
+    const head = add(details, "summary", "");
+    const label = q.column_names_only ? "Column names only" : labels[q.failure?.kind || "passed"];
+    add(head, "span", label, q.failure ? "tag fail" : "tag");
+    add(head, "b", q.id);
+    add(head, "small", " / " + q.suite + " / ANSI " + (q.ansi ? "on" : "off") +
+        (q.expected_error ? " / Expected SQL error" : ""));
+    add(head, "code", q.sql);
+    details.ontoggle = () => {
+        if (!details.open || details.children.length > 1) return;
+        const body = add(details, "div", "", "pad");
+        if (q.failure) add(body, "pre", q.failure.reason);
+        const pair = add(body, "div", "", "pair");
+        add(add(pair, "div", "Spark reference"), "pre", q.expected);
+        add(add(pair, "div", "Engine reply"), "pre", q.actual ?? "Missing reply");
+        if (q.window_us) add(body, "p", "Execution window in Unix microseconds / " + q.window_us.join(" to "), "muted");
+        for (const [name, sql] of Object.entries(q.tables)) add(add(body, "div", "Input view / " + name), "pre", sql);
+    };
+}
+let page = 0;
+const size = 25;
+function render(index) {
+    page = index;
+    const text = el("search").value.toLowerCase().trim();
+    const suite = el("suite").value, ansi = el("ansi").value;
+    const found = cases.filter(q => (!suite || suite === q.suite) && (!ansi || ansi === String(q.ansi)) &&
+        matches(q, el("status").value) && (!text || [q.id, q.sql, q.failure?.reason].join(" ").toLowerCase().includes(text)));
+    const pages = Math.ceil(found.length / size);
+    el("cases").replaceChildren();
+    found.slice(page * size, (page + 1) * size).forEach(renderCase);
+    el("count").textContent = fmt(found.length) + " matching executions";
+    el("page").textContent = pages ? "Page " + (page + 1) + " of " + pages : "No matching cases";
+    el("prev").disabled = page === 0;
+    el("next").disabled = page + 1 >= pages;
+}
+function reset() {
+    el("filters").reset();
+    el("status").value = summary.total === summary.passed ? "all" : "failed";
+    render(0);
+}
+el("filters").onsubmit = event => event.preventDefault();
+el("filters").oninput = () => render(0);
+el("clearFilters").onclick = reset;
+for (const [button, step] of [["prev", -1], ["next", 1]]) {
+    el(button).onclick = () => { render(page + step); el("filters").scrollIntoView(); };
+}
+reset();
+</script>
+</html>

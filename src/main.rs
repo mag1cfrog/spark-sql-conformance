@@ -12,13 +12,13 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
 use baseline::Baseline;
-use coverage::Coverage;
+use coverage::{Coverage, RowComparison};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use spark_sql_conformance::{
-    Case, Expectation, FailureKind, Observation, Report, Suite, Summary, apache_queries,
+    Case, Expectation, FailureKind, Observation, Profile, Report, Suite, Summary, apache_queries,
     documented_examples, registered_queries,
 };
 
@@ -38,7 +38,7 @@ fn request<T>(suite: &Suite<T>, name: &str) -> Value {
 
 // Compute this separately from the executor request. Expected answers must
 // affect baseline identity without being sent to the engine.
-fn suite_sha256<T: Serialize>(suite: &Suite<T>) -> serde_json::Result<String> {
+fn suite_sha256<T: Serialize>(suite: &Suite<T>, profile: Profile) -> serde_json::Result<String> {
     let cases = suite
         .cases
         .iter()
@@ -46,6 +46,11 @@ fn suite_sha256<T: Serialize>(suite: &Suite<T>) -> serde_json::Result<String> {
         .collect::<Vec<_>>();
     let mut data =
         serde_json::to_value((&suite.spark_version, &suite.timezone, &suite.tables, cases))?;
+    // Keep pre-profile full baselines valid. Older checkers must also reject
+    // a data or schema baseline even for a selection with no error cases.
+    if profile != Profile::Full {
+        data = json!([profile, data]);
+    }
     data.sort_all_objects();
     let digest = Sha256::digest(serde_json::to_vec(&data)?);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
@@ -58,6 +63,16 @@ struct SuiteReport {
     suite_sha256: String,
     #[serde(skip_deserializing)]
     coverage: Coverage,
+    #[serde(skip_deserializing)]
+    row_comparison: RowComparison,
+    #[serde(
+        skip_deserializing,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "cases"
+    )]
+    details: Vec<Value>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    tables: Option<std::collections::BTreeMap<String, String>>,
     #[serde(flatten)]
     report: Report,
 }
@@ -98,15 +113,26 @@ impl Executor {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    #[default]
+    Text,
+    Json,
+    Html,
+}
+
 #[derive(Default)]
-struct Filter {
+struct Options {
+    profile: Profile,
+    format: Format,
     id: Option<String>,
     ansi: Option<bool>,
 }
 
-impl Filter {
-    fn includes<T>(&self, case: &Case<T>) -> bool {
-        self.id.as_ref().is_none_or(|id| id == &case.id)
+impl Options {
+    fn includes<T: Expectation>(&self, case: &Case<T>) -> bool {
+        self.profile.includes(case)
+            && self.id.as_ref().is_none_or(|id| id == &case.id)
             && self.ansi.is_none_or(|ansi| ansi == case.ansi)
     }
 }
@@ -115,17 +141,17 @@ fn run<E: Expectation + Serialize>(
     executor: &Executor,
     name: &'static str,
     mut suite: Suite<E>,
-    filter: &Filter,
+    options: &Options,
     baseline: Option<&Baseline>,
 ) -> Result<Option<SuiteReport>, Box<dyn Error>>
 where
-    E::Output: DeserializeOwned,
+    E::Output: DeserializeOwned + Serialize,
 {
-    suite.cases.retain(|case| filter.includes(case));
+    suite.cases.retain(|case| options.includes(case));
     if suite.cases.is_empty() {
         return Ok(None);
     }
-    let suite_sha256 = suite_sha256(&suite)?;
+    let suite_sha256 = suite_sha256(&suite, options.profile)?;
     if let Some(previous) = baseline {
         previous.check(name, &suite, &suite_sha256)?;
     }
@@ -148,9 +174,20 @@ where
     }
     sent?;
     let observations: Vec<Observation<E::Output>> = serde_json::from_slice(&output.stdout)?;
-    let report = suite.check_batch(&observations, start, end)?;
+    let report = suite
+        .with_profile(options.profile)
+        .check_batch(&observations, start, end)?;
+    let (coverage, row_comparison, details) = Coverage::for_suite(
+        &suite,
+        &report,
+        &observations,
+        options.format == Format::Html,
+    );
     Ok(Some(SuiteReport {
-        coverage: Coverage::for_suite(&suite, &report),
+        coverage,
+        row_comparison,
+        details,
+        tables: (options.format == Format::Html).then_some(suite.tables),
         name: name.into(),
         spark_version: suite.spark_version,
         suite_sha256,
@@ -163,10 +200,12 @@ const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
        spark-sql-conformance [OPTIONS] PROGRAM [ARGS...]
 
   --suite registered|documented|apache|all    Both commands default to all
+  --profile data|schema|full                   Default full. Data ignores top-level names.
+                                               Data and schema skip expected SQL errors.
   --case ID                                    Exact case ID
   --ansi true|false                            Select one ANSI setting
   --baseline FILE                              Compare run with a saved JSON report
-  --format text|json                           Default is text
+  --format text|json|html                      Default is text
 
 The reference command runs the bundled PySpark adapter with uv and Java.
 Omitting run keeps the original registered default. Program arguments pass through unchanged.";
@@ -182,9 +221,8 @@ fn main() -> ExitCode {
     let reference = args.next_if(|a| a == "reference").is_some();
     let run_all = reference || args.next_if(|a| a == "run").is_some();
     let mut selection = OsString::from(if run_all { "all" } else { "registered" });
-    let mut filter = Filter::default();
+    let mut options = Options::default();
     let mut baseline_path = None;
-    let mut json = false;
     while let Some(arg) = args.peek() {
         if arg == "--" {
             args.next();
@@ -192,6 +230,14 @@ fn main() -> ExitCode {
         } else if arg == "--suite" {
             args.next();
             selection = args.next().unwrap_or_default();
+        } else if arg == "--profile" {
+            args.next();
+            options.profile = match args.next().as_deref().and_then(|s| s.to_str()) {
+                Some("data") => Profile::Data,
+                Some("schema") => Profile::Schema,
+                Some("full") => Profile::Full,
+                _ => return usage_error("expected --profile data, schema or full"),
+            };
         } else if arg == "--baseline" {
             if reference {
                 return usage_error(
@@ -212,10 +258,10 @@ fn main() -> ExitCode {
             else {
                 return usage_error("expected --case ID");
             };
-            filter.id = Some(id);
+            options.id = Some(id);
         } else if arg == "--ansi" {
             args.next();
-            filter.ansi = match args.next().as_deref().and_then(|s| s.to_str()) {
+            options.ansi = match args.next().as_deref().and_then(|s| s.to_str()) {
                 Some("true") => Some(true),
                 Some("false") => Some(false),
                 _ => return usage_error("expected --ansi true or --ansi false"),
@@ -223,9 +269,10 @@ fn main() -> ExitCode {
         } else if arg == "--format" {
             args.next();
             match args.next().as_deref().and_then(|s| s.to_str()) {
-                Some("text") => json = false,
-                Some("json") => json = true,
-                _ => return usage_error("expected --format text or --format json"),
+                Some("text") => options.format = Format::Text,
+                Some("json") => options.format = Format::Json,
+                Some("html") => options.format = Format::Html,
+                _ => return usage_error("expected --format text, json or html"),
             }
         } else if arg == "--help" || arg == "-h" {
             println!("{USAGE}");
@@ -258,13 +305,19 @@ fn main() -> ExitCode {
         }
     };
 
-    let baseline = match baseline_path.as_deref().map(Baseline::load).transpose() {
+    let json = options.format == Format::Json;
+    let profile = options.profile;
+    let baseline = match baseline_path
+        .as_deref()
+        .map(|path| Baseline::load(path, profile))
+        .transpose()
+    {
         Ok(baseline) => baseline,
         Err(error) => return run_error(&format!("invalid baseline: {error}"), json),
     };
     let mut reports = Vec::new();
     for &name in names {
-        match run_suite(&executor, name, &filter, baseline.as_ref()) {
+        match run_suite(&executor, name, &options, baseline.as_ref()) {
             Ok(Some(report)) => reports.push(report),
             Ok(None) => continue,
             Err(error) => return run_error(&format!("{name}: {error}"), json),
@@ -274,18 +327,30 @@ fn main() -> ExitCode {
         return run_error("no cases matched the selection", json);
     }
     let coverage = Coverage::combine(&reports);
+    let row_comparison = RowComparison::combine(&reports);
     let summary = Summary::from_reports(reports.iter().map(|s| &s.report));
     let comparison = match baseline.as_ref().map(|b| b.compare(&reports)).transpose() {
         Ok(diff) => diff,
         Err(error) => return run_error(&error, json),
     };
-    if json {
-        let mut output = json!({"report_version":REPORT_VERSION, "summary":summary, "coverage":coverage, "suites":reports});
+    if options.format != Format::Text {
+        let mut output = json!({"report_version": REPORT_VERSION, "profile": profile, "summary": summary,
+            "coverage": coverage, "row_comparison": row_comparison, "suites": reports});
         if let Some(diff) = &comparison {
             output["comparison"] = json!(diff);
         }
-        println!("{output}");
+        if json {
+            println!("{output}");
+        } else {
+            // Never let SQL, results or engine messages terminate the script tag.
+            let payload = output.to_string().replace('<', "\\u003c");
+            println!(
+                "{}",
+                include_str!("report.html").replace("__REPORT__", &payload)
+            );
+        }
     } else {
+        println!("Profile: {profile}");
         let changed = comparison.as_ref().map(|diff| diff.changed_cases());
         for suite in &reports {
             for failure in suite.report.failures() {
@@ -311,6 +376,7 @@ fn main() -> ExitCode {
             );
         }
         coverage.print();
+        row_comparison.print();
         if summary.passed != summary.total {
             println!(
                 "Value mismatch: {}  Type mismatch: {}  Error mismatch: {}  Unsupported: {}  Runner error: {}",
@@ -356,13 +422,13 @@ fn usage_error(message: &str) -> ExitCode {
 fn run_suite(
     executor: &Executor,
     name: &'static str,
-    filter: &Filter,
+    options: &Options,
     baseline: Option<&Baseline>,
 ) -> Result<Option<SuiteReport>, Box<dyn Error>> {
     match name {
-        "registered" => run(executor, name, registered_queries()?, filter, baseline),
-        "documented" => run(executor, name, documented_examples()?, filter, baseline),
-        "apache" => run(executor, name, apache_queries()?, filter, baseline),
+        "registered" => run(executor, name, registered_queries()?, options, baseline),
+        "documented" => run(executor, name, documented_examples()?, options, baseline),
+        "apache" => run(executor, name, apache_queries()?, options, baseline),
         _ => Err("unknown suite".into()),
     }
 }
@@ -386,19 +452,19 @@ mod tests {
     #[test]
     fn fingerprints_cover_answers_inputs_and_selection() -> serde_json::Result<()> {
         let mut suite = registered_queries()?;
-        let full = suite_sha256(&suite)?;
+        let full = suite_sha256(&suite, Profile::Full)?;
         assert_eq!(full.len(), 64);
-        assert_eq!(full, suite_sha256(&registered_queries()?)?);
+        assert_eq!(full, suite_sha256(&registered_queries()?, Profile::Full)?);
         suite.cases.pop();
-        let subset = suite_sha256(&suite)?;
+        let subset = suite_sha256(&suite, Profile::Full)?;
         assert_ne!(full, subset);
         let input = request(&suite, "registered");
         suite.cases[0].expected.rows.clear();
-        assert_ne!(subset, suite_sha256(&suite)?);
+        assert_ne!(subset, suite_sha256(&suite, Profile::Full)?);
         assert_eq!(input, request(&suite, "registered"));
-        let changed = suite_sha256(&suite)?;
+        let changed = suite_sha256(&suite, Profile::Full)?;
         suite.tables.clear();
-        assert_ne!(changed, suite_sha256(&suite)?);
+        assert_ne!(changed, suite_sha256(&suite, Profile::Full)?);
         Ok(())
     }
 

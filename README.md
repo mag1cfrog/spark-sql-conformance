@@ -54,6 +54,38 @@ spark-sql-conformance reference --case empty_rollup --ansi false
 spark-sql-conformance run --case 'typeCoercion/native/division.sql#2' -- ./my-engine
 ```
 
+## Choose a profile
+
+For a read-only engine, start with `data` to see which queries return the
+same types and rows as Spark. Use `schema` if callers also look up columns
+by name. Both `run` and `reference` accept `--profile` and default to `full`.
+
+| Profile | Executions across all suites | What must match |
+| --- | ---: | --- |
+| `data` | 4,610 | Column count, types in column order and row contents |
+| `schema` | 4,610 | Everything in `data` plus recorded top-level column names |
+| `full` | 5,809 | Everything in `schema` plus Spark's expected SQL errors |
+
+```sh
+spark-sql-conformance run --profile data --format html -- ./my-engine > data.html
+spark-sql-conformance run --profile schema --format json -- ./my-engine > schema.json
+spark-sql-conformance reference --profile data
+```
+
+The checker selects queries from Spark's answers before it starts the
+executor. An empty result or a row of nulls still counts as a successful
+Spark query. If your engine reports an error or lacks a feature for such
+a query, the case fails in every profile. Each ANSI setting counts separately.
+Use `full` to catch queries where Spark raises an error and your engine
+returns rows.
+
+Only `data` ignores top-level names. It still checks nested field names,
+decimal precision and scale, nulls, duplicate rows and each suite's ordering
+rules. Renaming a column cannot hide an incorrect value. The documented
+examples have no recorded top-level names, so `data` and `schema` give
+the same verdicts for that suite. Send the same complete results in all
+profiles.
+
 ## Test an engine from Rust
 
 Call `Suite::run` with an existing session. Use `Suite::run_async` for an
@@ -84,6 +116,23 @@ Return SQL errors as `Ok(Outcome::Failure { error, types })`. Use
 `Outcome::Unsupported` for missing engine features and
 `Outcome::RunnerError` if a single query could not run or its result could
 not be converted. Returning an outer `Err` stops the suite.
+
+Call `suite.with_profile(Profile::Data)` to borrow a filtered view. It
+supports `run`, `run_async` and `check_batch`. The original suite keeps
+all its cases and uses `Profile::Full`. For an external batch, send only
+the queries from the view and check the replies against that same view.
+Use `report.profile()` to check the profile after a run.
+
+```rust
+use spark_sql_conformance::{Profile, apache_queries};
+
+let suite = apache_queries()?;
+let data = suite.with_profile(Profile::Data);
+let queries: Vec<_> = data.cases().map(|case| case.query()).collect();
+assert_eq!(queries.len(), 1906);
+assert_eq!(suite.cases.len(), 2921);
+# Ok::<(), serde_json::Error>(())
+```
 
 If your engine produces Arrow 58 record batches, enable the optional
 `arrow` feature. Use `Outcome::from_batch` for one batch or
@@ -177,12 +226,24 @@ These are examples of individual observations across the suites.
 
 ## Read the report
 
-`--format json` writes one object to stdout with `report_version`, a
-combined `summary`, `coverage` and a `suites` array. Each suite includes its
-name, Spark version, `suite_sha256`, summary, coverage and failures in query
-order. Each failure records `id`, `ansi`, `kind` and `reason`. Coverage gives
+Open an HTML report locally to filter results by suite, ANSI setting
+or failure kind. Expand a query to compare the Spark answer and engine
+reply. The file embeds the SQL, input views and returned data. Treat it
+as you would the results themselves. Filters only change the list on screen.
+
+`--format json` writes one object to stdout with `report_version`, `profile`,
+`summary`, `coverage`, `row_comparison` and a `suites` array. Each suite includes
+its name, profile, Spark version, `suite_sha256`, summary, coverage and
+failures in query order. Each failure records `id`, `ansi`, `kind` and `reason`. Coverage gives
 the number passed and the total for `expected_rows` and `expected_sql_error`
-separately.
+separately. The selected profile determines which cases count as passes.
+
+For the whole run and each suite, `row_comparison` gives the number of
+queries Spark ran successfully (`total`), how many passed each check
+(`data_passed` and `schema_passed`) and how many differed only in top-level
+names (`column_names_only`). The checker uses the same replies for both
+scores. A query with differences in both names and values fails both
+checks and does not count toward `column_names_only`.
 
 `compatibility_percent` is 100 times the number of passes divided by the
 number of executions. Each failed case counts once as `value_mismatch`,
@@ -205,7 +266,8 @@ of a partial score. Usage errors go to stderr.
 ## Check for regressions in CI
 
 Save a reviewed JSON report from your engine as `baseline.json`. Use the
-same suite, case and ANSI selection for both runs. A baseline includes the
+same profile, suite, case and ANSI selection for both runs. Reports saved
+before profiles were introduced are valid only for `full`. A baseline includes the
 SHA-256 hash of the selected SQL, expected answers, inputs, Spark version
 and session time zone. The CLI rejects a different selection or changed
 reference data with exit code 2.
@@ -214,7 +276,7 @@ reference data with exit code 2.
 spark-sql-conformance run --baseline baseline.json --format json -- ./my-engine > current.json
 ```
 
-With `--baseline`, `run` still reports the full compatibility score.
+With `--baseline`, `run` reports the score for the selected profile.
 The additional `comparison` object lists `regressions` (pass to failure),
 `fixes` (failure to pass) and `changed_failures` (different failure kind).
 It also counts `unchanged_failures`. A change to the reason text alone
@@ -223,7 +285,7 @@ does not change the verdict.
 The command exits with code 1 for any regression, changed failure kind or
 current runner error. It exits with code 0 if all remaining failures match
 the baseline. Text output omits repeated known failures. The `reference`
-command always requires a full pass.
+command requires every selected case to pass.
 
 ## Export SQLLogicTest
 

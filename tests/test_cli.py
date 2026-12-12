@@ -22,6 +22,9 @@ def adapter(mode):
         print("not JSON")
         return
 
+    if mode == "rows_only":
+        name = batch.get("suite", "registered")
+        assert len(batch["cases"]) == {"registered": 24, "documented": 2680, "apache": 1906}[name]
     reply = []
     for case in batch["cases"]:
         entry = {"id": case["id"], "ansi": case["ansi"]}
@@ -33,6 +36,10 @@ def adapter(mode):
             entry["error"] = "OTHER_CONDITION"
         elif mode == ("only_false" if case["ansi"] else "only_true"):
             entry["unsupported"] = "missing mode"
+        elif mode == "unsafe_text":
+            entry["unsupported"] = "</script><em>engine & diagnostic</em>"
+        elif mode == "renamed" and case["id"] == "ceil-floor-with-scale-param.sql#1":
+            entry["result"] = {"schema": [{"name": "c", "type": "decimal(2,0)"}], "rows": [["3"]]}
         elif case["id"] == "empty_rollup":
             entry["result"] = {
                 "schema": [{"name": "n", "type": "long"}, {"name": "total", "type": "long"}],
@@ -40,6 +47,10 @@ def adapter(mode):
             }
         else:
             entry["unsupported"] = "no implementation"
+        if mode in ("renamed", "both_wrong") and case["id"] == "empty_rollup":
+            entry["result"]["schema"][0]["name"] = "renamed"
+            if mode == "both_wrong" and case["ansi"]:
+                entry["result"]["rows"][0][0] = "1"
         reply.append(entry)
     if mode == "duplicate":
         reply.append(reply[0])
@@ -74,6 +85,95 @@ class Cli(unittest.TestCase):
         self.assertAlmostEqual(report["summary"]["compatibility_percent"], 200 / total)
         self.assertEqual(report["suites"][0]["failures"][0]["kind"], "unsupported")
         self.assertIn("diagnostics", result.stderr)
+
+    def test_profiles_filter_all_suites_before_launch(self):
+        for profile in ("data", "schema"):
+            result = self.run_cli("run", "--profile", profile, "--format", "json", "--", mode="rows_only")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["profile"], profile)
+            self.assertEqual(report["coverage"]["expected_sql_error"], {"passed": 0, "total": 0})
+            self.assertEqual(report["summary"]["total"], 4610)
+            self.assertEqual(report["summary"]["unsupported"], 4608)
+            self.assertNotIn("cases", report["suites"][0])
+            empty = self.run_cli("run", "--case", "try_element_at.sql#1", "--profile", profile,
+                                 "--format", "json", "--")
+            self.assertEqual(empty.returncode, 2)
+            self.assertIn("no cases matched", json.loads(empty.stdout)["error"])
+            self.assertNotIn("diagnostics", empty.stderr)
+
+    def test_only_names_are_ignored_in_data(self):
+        for profile in ("data", "schema", "full"):
+            with self.subTest(profile=profile):
+                args = ("run", "--profile", profile, "--format", "json")
+                result = self.run_cli(*args, "--case", "empty_rollup", "--", mode="both_wrong")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["row_comparison"], {
+                    "total": 2, "data_passed": 1, "schema_passed": 0, "column_names_only": 1,
+                })
+                self.assertEqual(report["suites"][0]["row_comparison"], report["row_comparison"])
+                self.assertEqual(report["summary"]["passed"], int(profile == "data"))
+                self.assertEqual(report["summary"]["value_mismatch"], int(profile == "data"))
+                single = self.run_cli(*args, "--case", "ceil-floor-with-scale-param.sql#1",
+                                      "--ansi", "true", "--", mode="renamed")
+                self.assertEqual(single.returncode, int(profile != "data"), single.stderr)
+                self.assertEqual(json.loads(single.stdout)["row_comparison"]["column_names_only"], 1)
+        result = self.run_cli("run", "--profile", "data", "--case", "empty_rollup", "--", mode="renamed")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Profile: data", result.stdout)
+        self.assertIn("Column names only: 2", result.stdout)
+
+    def test_profile_is_part_of_the_baseline_even_for_identical_queries(self):
+        path = self.save_baseline("only_false")
+        args = ("run", "--case", "empty_rollup", "--format", "json")
+        baseline = ("--baseline", str(path), "--")
+        old = json.loads(path.read_text())
+        del old["profile"]
+        del old["suites"][0]["profile"]
+        path.write_text(json.dumps(old))
+        legacy = self.run_cli(*args, "--profile", "full", *baseline, mode="only_false")
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        data = self.run_cli(*args, "--profile", "data", "--", mode="renamed")
+        self.assertEqual(data.returncode, 0, data.stderr)
+        path.write_text(data.stdout)
+        relaxed = json.loads(data.stdout)
+        self.assertNotEqual(old["suites"][0]["suite_sha256"], relaxed["suites"][0]["suite_sha256"])
+        for profile in ("schema", "full"):
+            result = self.run_cli(*args, "--profile", profile, *baseline)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("profile", json.loads(result.stdout)["error"])
+            self.assertNotIn("diagnostics", result.stderr)
+        changed = self.run_cli(*args, "--profile", "data", *baseline, mode="both_wrong")
+        self.assertEqual(changed.returncode, 1)
+        diff = json.loads(changed.stdout)["comparison"]
+        self.assertEqual([x["after"] for x in diff["regressions"]], ["value_mismatch"])
+        # A modified profile field cannot override the digest.
+        relaxed["profile"] = "schema"
+        relaxed["suites"][0]["profile"] = "schema"
+        path.write_text(json.dumps(relaxed))
+        mismatch = self.run_cli(*args, "--profile", "schema", *baseline)
+        self.assertEqual(mismatch.returncode, 2)
+        self.assertNotIn("diagnostics", mismatch.stderr)
+
+    def test_offline_html_keeps_details_and_escapes_engine_data(self):
+        args = ("run", "--format", "html", "--case", "empty_rollup", "--profile", "data", "--")
+        for mode in ("both_wrong", "unsafe_text"):
+            result = self.run_cli(*args, mode=mode)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertTrue(result.stdout.startswith("<!doctype html>"))
+            self.assertNotIn("</script><em>", result.stdout)
+            payload = result.stdout.split('id="report">', 1)[1].split("</script>", 1)[0]
+            report = json.loads(payload)
+            first, second = report["suites"][0]["cases"]
+            self.assertFalse(first["ansi"])
+            self.assertIn("sum(id)", first["sql"])
+            self.assertEqual(json.loads(first["expected"])["rows"], [["0", None]])
+            if mode == "both_wrong":
+                self.assertTrue(first["column_names_only"])
+                self.assertEqual(second["failure"]["kind"], "value_mismatch")
+            else:
+                self.assertIn("</script><em>", json.loads(first["actual"])["unsupported"])
 
     def test_matching_sql_error_has_its_own_count(self):
         result = self.run_cli("run", "--case", "try_element_at.sql#1", "--format", "json",
@@ -223,7 +323,7 @@ class Cli(unittest.TestCase):
 
     def test_reject_invalid_options_before_launching_the_child(self):
         for args in [("--suite", "bad"), ("--format", "bad"), ("--case", ""),
-                     ("--ansi", "bad"), ("--unknown",)]:
+                     ("--ansi", "bad"), ("--profile", "unknown"), ("--unknown",)]:
             with self.subTest(args=args):
                 result = self.run_cli("run", *args)
                 self.assertEqual(result.returncode, 2)
