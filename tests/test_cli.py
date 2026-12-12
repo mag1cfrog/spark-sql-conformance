@@ -181,8 +181,16 @@ def adapter(mode):
             }[case["id"]]
         elif mode == "bad_width":
             entry["result"] = {"names": ["n"], "types": ["long"], "rows": [[0, None]]}
-        elif mode == "sql_error" and case["id"] == "try_element_at.sql#1":
+        elif mode in ("sql_error", "typed_sql_error") and case["id"] == "try_element_at.sql#1":
             entry["error"] = "INVALID_INDEX_OF_ZERO"
+            if mode == "typed_sql_error":
+                entry["types"] = ["integer"]
+        elif mode == "invalid_struct":
+            entry["result"] = {
+                "names": ["from_csv(1, 3.14)"],
+                "types": [{"type": "struct", "fields": [{"name": "a", "type": "int,f:float"}]}],
+                "rows": [[['1,"f":3.14']]],
+            }
         elif mode == "broken":
             entry["runner_error"] = "timeout"
         elif mode == "changed" and case["ansi"]:
@@ -481,6 +489,27 @@ class Cli(unittest.TestCase):
             "expected_sql_error": {"passed": 1, "total": 1},
         })
         self.assertEqual(report["suites"][0]["coverage"], report["coverage"])
+
+    def test_extra_plan_types_do_not_turn_an_apache_error_into_a_regression(self):
+        args = ("run", "--case", "try_element_at.sql#1", "--format", "json")
+        before = self.run_cli(*args, "--", mode="sql_error")
+        self.assertEqual(before.returncode, 0, before.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            path.write_text(before.stdout, encoding="utf-8")
+            after = self.run_cli(*args, "--baseline", str(path), "--", mode="typed_sql_error")
+        self.assertEqual(after.returncode, 0, after.stderr)
+        report = json.loads(after.stdout)
+        self.assertEqual(report["summary"]["passed"], 1)
+        self.assertEqual(report["comparison"]["regressions"], [])
+
+    def test_invalid_struct_type_is_a_conversion_failure(self):
+        run = self.run_cli("run", "--case", "csv-functions.sql#1", "--format", "json",
+                           "--", mode="invalid_struct")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        report = json.loads(run.stdout)
+        self.assertEqual(report["summary"]["runner_error"], 1)
+        self.assertIn("int,f:float", report["suites"][0]["failures"][0]["reason"])
 
     def test_original_invocation_still_runs_registered_only(self):
         result = self.run_cli()

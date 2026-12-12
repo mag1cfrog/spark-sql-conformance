@@ -162,10 +162,19 @@ fn simple_name(ty: &Value) -> io::Result<String> {
         }
         _ => ty
             .as_str()
-            .filter(|s| !s.is_empty() && !s.contains(['<', '>']))
+            .filter(|s| valid_scalar_name(s))
             .map(str::to_owned)
             .ok_or_else(|| invalid(format!("invalid SQL type {ty}"))),
     }
+}
+
+// A scalar must not introduce fields when rendered inside a Spark type.
+// The comma in decimal(precision,scale) belongs to the scalar itself.
+fn valid_scalar_name(name: &str) -> bool {
+    if name.starts_with("decimal(") {
+        return decimal_params(name).is_some();
+    }
+    !name.is_empty() && !name.contains(['<', '>', ',', ':'])
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -388,17 +397,20 @@ fn valid_year_month(raw: &str, ty: &str) -> bool {
         && u64::from(years) * 12 + u64::from(months) <= u64::from(limit)
 }
 
+fn decimal_params(ty: &str) -> Option<(usize, usize)> {
+    let (precision, scale) = ty
+        .strip_prefix("decimal(")?
+        .strip_suffix(')')?
+        .split_once(',')?;
+    let precision = precision.parse().ok()?;
+    let scale = scale.parse().ok()?;
+    ((1..=38).contains(&precision) && scale <= precision).then_some((precision, scale))
+}
+
 // Decimal strings preserve the declared scale, including Spark's scientific
 // notation for very small values. Never concatenate unchecked cell text.
 fn valid_decimal(raw: &str, ty: &str) -> bool {
-    let Some((precision, scale)) = ty
-        .strip_prefix("decimal(")
-        .and_then(|s| s.strip_suffix(')'))
-        .and_then(|s| s.split_once(','))
-    else {
-        return false;
-    };
-    let (Ok(precision), Ok(scale)) = (precision.parse::<usize>(), scale.parse::<usize>()) else {
+    let Some((precision, scale)) = decimal_params(ty) else {
         return false;
     };
     let value = raw.strip_prefix('-').unwrap_or(raw);
@@ -407,9 +419,7 @@ fn valid_decimal(raw: &str, ty: &str) -> bool {
         return false;
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    (1..=38).contains(&precision)
-        && scale <= precision
-        && !whole.is_empty()
+    !whole.is_empty()
         && !mantissa.ends_with('.')
         && whole
             .bytes()

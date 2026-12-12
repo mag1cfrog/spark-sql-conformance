@@ -174,6 +174,13 @@ fn documented_execution_errors_require_the_planned_types() -> io::Result<()> {
             })?;
         assert_eq!(report.summary().passed, passed);
     }
+    let unplanned = SparkSuite::documented()
+        .with_case("aggregate.aggregate.measure/01")
+        .with_ansi(false)
+        .run::<SqlResult>(|_| {
+            Err(ExecutionError::sql("TABLE_OR_VIEW_NOT_FOUND").with_types([json!("integer")]))
+        })?;
+    assert_eq!(unplanned.summary().type_mismatch, 1);
     Ok(())
 }
 

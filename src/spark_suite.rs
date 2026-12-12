@@ -386,7 +386,7 @@ impl<T> SparkSuite<T> {
                         .unwrap_or_else(|e| Outcome::RunnerError {
                             reason: e.to_string(),
                         }),
-                    Err(error) => state.failure(input, error, name == "documented"),
+                    Err(error) => state.failure(input, error),
                 }
             };
             observations.push(Observation {
@@ -468,12 +468,7 @@ impl Session {
         }
     }
 
-    fn failure<T>(
-        &mut self,
-        case: SparkCase<'_, impl Sized>,
-        error: ExecutionError,
-        check_types: bool,
-    ) -> Outcome<T> {
+    fn failure<T>(&mut self, case: SparkCase<'_, impl Sized>, error: ExecutionError) -> Outcome<T> {
         match error {
             ExecutionError::Engine(reason) => {
                 self.reset = true;
@@ -503,10 +498,7 @@ impl Session {
                 } else {
                     message
                 };
-                Outcome::Failure {
-                    error,
-                    types: if check_types { types } else { vec![] },
-                }
+                Outcome::Failure { error, types }
             }
         }
     }

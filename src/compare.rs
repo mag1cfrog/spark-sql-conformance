@@ -203,9 +203,17 @@ fn compare_success<T>(
     }
 }
 
+// Apache golden files record the SQL condition without plan types. In
+// documented examples an empty list can mean the query failed before planning.
+enum ErrorTypes {
+    IfRecorded,
+    Exact,
+}
+
 fn compare<T>(
     expected: &Outcome<T>,
     actual: &Outcome<T>,
+    error_types: ErrorTypes,
     success: impl FnOnce(&T, &T) -> Option<Difference>,
 ) -> Option<Difference> {
     use Outcome::*;
@@ -221,7 +229,12 @@ fn compare<T>(
         Failure {
             error: other,
             types: ts,
-        } if error == other => return columns(types, ts),
+        } if error == other => {
+            return match error_types {
+                ErrorTypes::IfRecorded if types.is_empty() => None,
+                _ => columns(types, ts),
+            };
+        }
         Failure { error: other, .. } => format!("expected error {error}, got error {other}"),
         Unsupported { reason } => return Some((FailureKind::Unsupported, reason.clone())),
         InputError { reason } => return Some((FailureKind::InputError, reason.clone())),
@@ -262,7 +275,9 @@ impl Expectation for Outcome<QueryResult> {
     }
 
     fn difference(case: &Case<Self>, actual: &Self, _: Option<[u64; 2]>) -> Option<Difference> {
-        compare(&case.expected, actual, |a, b| named(a, b, case.unordered))
+        compare(&case.expected, actual, ErrorTypes::IfRecorded, |a, b| {
+            named(a, b, case.unordered)
+        })
     }
 
     fn data_difference(
@@ -270,7 +285,7 @@ impl Expectation for Outcome<QueryResult> {
         actual: &Outcome<QueryResult>,
         _: Option<[u64; 2]>,
     ) -> Option<Difference> {
-        compare(&case.expected, actual, |a, b| {
+        compare(&case.expected, actual, ErrorTypes::IfRecorded, |a, b| {
             by_position(a, b, case.unordered)
         })
     }
@@ -288,7 +303,7 @@ impl Expectation for Outcome<TypedRows> {
         actual: &Self,
         window_us: Option<[u64; 2]>,
     ) -> Option<Difference> {
-        compare(&case.expected, actual, |a, b| {
+        compare(&case.expected, actual, ErrorTypes::Exact, |a, b| {
             case.compare_rows(a, b, window_us)
         })
     }

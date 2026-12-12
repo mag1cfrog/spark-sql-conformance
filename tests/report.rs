@@ -169,6 +169,41 @@ fn reported_types_matter_for_successes_and_matching_error_conditions() -> TestRe
 }
 
 #[test]
+fn apache_error_types_are_optional_when_the_reference_omits_them() -> TestResult {
+    use spark_sql_conformance::{ExecutionError, SparkSuite, SqlResult};
+
+    let id = "try_element_at.sql#1";
+    let mut suite = apache_queries()?;
+    suite.cases.retain(|case| case.id == id);
+    for (condition, passed) in [("INVALID_INDEX_OF_ZERO", 1), ("WRONG_CONDITION", 0)] {
+        let legacy = suite.run(|_| {
+            Ok::<_, &'static str>(Outcome::Failure {
+                error: condition.into(),
+                types: vec![json!("integer")],
+            })
+        })?;
+        let shared = SparkSuite::apache().with_case(id).run::<SqlResult>(|_| {
+            Err(ExecutionError::sql(condition).with_types([json!("integer")]))
+        })?;
+        assert_eq!(legacy.passed(), passed);
+        assert_eq!(legacy.summary(), *shared.summary());
+    }
+    // A reference that actually records types still requires them.
+    let Outcome::Failure { types, .. } = &mut suite.cases[0].expected else {
+        panic!("expected an Apache SQL error")
+    };
+    types.push(json!("integer"));
+    let mismatch = suite.run(|_| {
+        Ok::<_, &'static str>(Outcome::Failure {
+            error: "INVALID_INDEX_OF_ZERO".into(),
+            types: vec![json!("long")],
+        })
+    })?;
+    assert_eq!(mismatch.summary().type_mismatch, 1);
+    Ok(())
+}
+
+#[test]
 fn an_entry_with_two_different_outcomes_is_invalid() {
     let entry = json!({"id":"x","ansi":false,"unsupported":"feature","error":"OTHER"});
     assert!(serde_json::from_value::<Observation<QueryResult>>(entry).is_err());

@@ -143,6 +143,16 @@ fn invalid_width_types_and_nested_cells_do_not_silently_pass() {
         (json!(["interval day"]), json!([["1 00:00:00.000000000"]])),
         (json!([{"type":"array"}]), json!([])),
         (
+            json!([{"type":"array","elementType":"int,float"}]),
+            json!([]),
+        ),
+        (
+            json!([{"type":"map","keyType":"int:f","valueType":"long"}]),
+            json!([[null]]),
+        ),
+        (json!(["decimal(2,0),f:float"]), json!([])),
+        (json!(["decimal(2,3)"]), json!([[null]])),
+        (
             json!([{"type":"struct","fields":[{"name":"id","type":"integer"}]}]),
             json!([[[]]]),
         ),
@@ -158,6 +168,29 @@ fn invalid_width_types_and_nested_cells_do_not_silently_pass() {
         assert!(TypedRows::try_from(result()).is_err());
         assert!(QueryResult::try_from(result()).is_err());
     }
+}
+
+#[test]
+fn a_scalar_type_cannot_add_another_struct_field() -> std::io::Result<()> {
+    use spark_sql_conformance::Profile;
+
+    for profile in [Profile::Data, Profile::Schema, Profile::Full] {
+        let run = SparkSuite::apache()
+            .with_profile(profile)
+            .with_case("csv-functions.sql#1")
+            .run(|_| {
+                Ok(SqlResult {
+                    names: vec!["from_csv(1, 3.14)".into()],
+                    types: vec![
+                        json!({"type":"struct","fields":[{"name":"a","type":"int,f:float"}]}),
+                    ],
+                    rows: vec![vec![json!([r#"1,"f":3.14"#])]],
+                })
+            })?;
+        assert_eq!(run.summary().runner_error, 1);
+        assert_eq!(run.summary().passed, 0);
+    }
+    Ok(())
 }
 
 #[test]
