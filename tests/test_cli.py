@@ -1,4 +1,4 @@
-"""Test the installed command's stdin, stdout and exit codes with a Python child."""
+"""Test the CLI's stdin, stdout and exit codes with a Python child."""
 
 import json
 from pathlib import Path
@@ -76,6 +76,11 @@ class Cli(unittest.TestCase):
                 report = json.loads(result.stdout)
                 self.assertIn("registered", report["error"])
                 self.assertNotIn("summary", report)
+
+    def test_reference_rejects_an_external_executor(self):
+        result = self.run_cli("reference")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("reference does not take", result.stderr)
 
     def test_reject_invalid_options_before_launching_the_child(self):
         for args in [("--suite", "bad"), ("--format", "bad"), ("--unknown",)]:

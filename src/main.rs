@@ -37,8 +37,44 @@ struct SuiteReport {
     report: Report,
 }
 
+enum Executor {
+    Reference,
+    External {
+        program: OsString,
+        args: Vec<OsString>,
+    },
+}
+
+impl Executor {
+    fn command(&self, spark_version: &str) -> Command {
+        match self {
+            Self::Reference => {
+                // cargo install copies the binary alone. Pass the bundled source
+                // as an argument so stdin remains available for the query batch.
+                let mut command = Command::new("uv");
+                command.args([
+                    "run",
+                    "--no-project",
+                    "--with",
+                    &format!("pyspark=={spark_version}"),
+                    "python",
+                    "-I",
+                    "-c",
+                    include_str!("../adapters/run_pyspark.py"),
+                ]);
+                command
+            }
+            Self::External { program, args } => {
+                let mut command = Command::new(program);
+                command.args(args);
+                command
+            }
+        }
+    }
+}
+
 fn run<E: Expectation>(
-    command: &mut Command,
+    executor: &Executor,
     name: &'static str,
     suite: Suite<E>,
 ) -> Result<SuiteReport, Box<dyn Error>>
@@ -46,11 +82,13 @@ where
     E::Output: DeserializeOwned,
 {
     let input = serde_json::to_vec(&request(&suite, name))?;
+    let mut command = executor.command(&suite.spark_version);
     let start = SystemTime::now();
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(|error| format!("could not start {:?}: {error}", command.get_program()))?;
     let mut stdin = child.stdin.take().ok_or("missing adapter stdin")?;
     // Drain stdout while sending the batch, even if both exceed the pipe buffers.
     let writer = std::thread::spawn(move || stdin.write_all(&input));
@@ -70,11 +108,12 @@ where
     })
 }
 
-const USAGE: &str =
-    "usage: spark-sql-conformance run [--suite SUITE] [--format text|json] -- PROGRAM [ARGS...]
+const USAGE: &str = "usage: spark-sql-conformance reference [--suite SUITE] [--format text|json]
+       spark-sql-conformance run [--suite SUITE] [--format text|json] -- PROGRAM [ARGS...]
        spark-sql-conformance [--suite SUITE] [--format text|json] PROGRAM [ARGS...]
 
-SUITE is registered, documented, apache or all. The run command defaults to all.
+The reference command runs the bundled PySpark adapter with uv and Java.
+SUITE is registered, documented, apache or all. Both commands default to all.
 Omitting run keeps the original registered default. Program arguments pass through unchanged.";
 
 const REPORT_VERSION: u32 = 1;
@@ -85,7 +124,8 @@ fn main() -> ExitCode {
         println!("spark-sql-conformance {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    let run_all = args.next_if(|a| a == "run").is_some();
+    let reference = args.next_if(|a| a == "reference").is_some();
+    let run_all = reference || args.next_if(|a| a == "run").is_some();
     let mut selection = OsString::from(if run_all { "all" } else { "registered" });
     let mut json = false;
     while let Some(arg) = args.peek() {
@@ -118,15 +158,24 @@ fn main() -> ExitCode {
         Some("apache") => &["apache"],
         _ => return usage_error("unknown suite"),
     };
-    let Some(program) = args.next() else {
-        return usage_error("missing executor command");
+    let executor = if reference {
+        if args.next().is_some() {
+            return usage_error("reference does not take an executor command");
+        }
+        Executor::Reference
+    } else {
+        let Some(program) = args.next() else {
+            return usage_error("missing executor command");
+        };
+        Executor::External {
+            program,
+            args: args.collect(),
+        }
     };
-    let mut command = Command::new(program);
-    command.args(args);
 
     let mut reports = Vec::new();
     for &name in names {
-        match run_suite(&mut command, name) {
+        match run_suite(&executor, name) {
             Ok(report) => reports.push(report),
             Err(error) => {
                 let message = format!("{name}: {error}");
@@ -189,11 +238,11 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn run_suite(command: &mut Command, name: &'static str) -> Result<SuiteReport, Box<dyn Error>> {
+fn run_suite(executor: &Executor, name: &'static str) -> Result<SuiteReport, Box<dyn Error>> {
     match name {
-        "registered" => run(command, name, registered_queries()?),
-        "documented" => run(command, name, documented_examples()?),
-        "apache" => run(command, name, apache_queries()?),
+        "registered" => run(executor, name, registered_queries()?),
+        "documented" => run(executor, name, documented_examples()?),
+        "apache" => run(executor, name, apache_queries()?),
         _ => Err("unknown suite".into()),
     }
 }
@@ -201,6 +250,18 @@ fn run_suite(command: &mut Command, name: &'static str) -> Result<SuiteReport, B
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_embeds_the_same_adapter_and_pins_the_requested_version() {
+        let command = Executor::Reference.command("4.2.0");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(command.get_program(), "uv");
+        assert!(args.iter().any(|a| *a == "pyspark==4.2.0"));
+        assert!(
+            args.last()
+                .is_some_and(|a| *a == include_str!("../adapters/run_pyspark.py"))
+        );
+    }
 
     #[test]
     fn send_inputs_without_reference_answers() -> serde_json::Result<()> {
