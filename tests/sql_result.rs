@@ -175,3 +175,136 @@ fn iso_fractions_have_the_same_meaning_at_different_widths() {
         );
     }
 }
+
+#[test]
+fn variant_text_keeps_nulls_precision_and_array_order() {
+    let mut data: SqlResult = serde_json::from_str(
+        r#"{
+        "names":["v"],"types":["variant"],
+        "rows":[[null],[{"$variant":null}],[{"$variant":{"$variant":null}}]]
+    }"#,
+    )
+    .unwrap();
+    data.rows.push(vec![
+        SqlResult::variant_json(r#"{"z":3,"a":[{"y":false,"x":6.12000000000000001},null,1]}"#)
+            .unwrap(),
+    ]);
+    let result = QueryResult::try_from(data).unwrap();
+    assert_eq!(result.rows[0][0], None);
+    assert_eq!(result.rows[1][0].as_deref(), Some("null"));
+    assert_eq!(result.rows[2][0].as_deref(), Some(r#"{"$variant":null}"#));
+    assert_eq!(
+        result.rows[3][0].as_deref(),
+        Some(r#"{"a":[{"x":6.12000000000000001,"y":false},null,1],"z":3}"#)
+    );
+}
+
+#[test]
+fn malformed_nested_cells_cannot_change_the_number_of_elements() {
+    for (ty, cells) in [
+        ("int", json!(["1,2,3"])),
+        ("int", json!(["1", "2", "null"])),
+        ("smallint", json!(["null"])),
+        ("tinyint", json!([128])),
+        ("bigint", json!(["7"])),
+        (
+            "interval year to month",
+            json!(["INTERVAL '1-0,0-1' YEAR TO MONTH"]),
+        ),
+        ("interval month", json!(["INTERVAL '0-12' YEAR TO MONTH"])),
+        ("interval year", json!(["INTERVAL '1-1' YEAR TO MONTH"])),
+        (
+            "interval month",
+            json!(["INTERVAL '178956970-8' YEAR TO MONTH"]),
+        ),
+        ("decimal(4,1)", json!(["1.0,2.0"])),
+    ] {
+        let result = || SqlResult {
+            names: vec!["x".into()],
+            types: vec![json!({"type":"array","elementType":ty})],
+            rows: vec![vec![cells.clone()]],
+        };
+        assert!(QueryResult::try_from(result()).is_err(), "{ty} {cells}");
+        assert!(TypedRows::try_from(result()).is_err(), "{ty} {cells}");
+    }
+}
+
+#[test]
+fn variant_numbers_preserve_significant_digits_without_expanding_extreme_exponents() {
+    let input = SqlResult {
+        names: vec!["v".into()],
+        types: vec![json!("variant")],
+        rows: vec![vec![
+            SqlResult::variant_json(
+                "[6.120,6.12e0,612e-2,0.0612e2,1.0,1.200e1,-0.12e-2,0.000,-1e38,1e100000]",
+            )
+            .unwrap(),
+        ]],
+    };
+    let result = QueryResult::try_from(input).unwrap();
+    assert_eq!(
+        result.rows[0][0].as_deref(),
+        Some(
+            "[6.12,6.12,6.12,6.12,1,12,-0.0012,0,-100000000000000000000000000000000000000,1e100000]"
+        )
+    );
+}
+
+#[test]
+fn exact_numbers_accept_spark_limits_and_reject_out_of_range_cells() {
+    for (ty, text, valid) in [
+        (
+            "interval month",
+            "INTERVAL '-178956970-8' YEAR TO MONTH",
+            true,
+        ),
+        (
+            "interval year to month",
+            "INTERVAL '178956970-7' YEAR TO MONTH",
+            true,
+        ),
+        ("interval year", "INTERVAL '-1-0' YEAR TO MONTH", true),
+        ("decimal(4,1)", "-999.9", true),
+        ("decimal(4,1)", "1000.0", false),
+        ("decimal(4,1)", "1.20", false),
+        ("decimal(10,10)", "0E-10", true),
+        ("decimal(10,10)", "-1.230E-7", true),
+        ("decimal(10,10)", "not a decimal", false),
+    ] {
+        let result = SqlResult {
+            names: vec!["x".into()],
+            types: vec![json!(ty)],
+            rows: vec![vec![json!(text)]],
+        };
+        assert_eq!(TypedRows::try_from(result).is_ok(), valid, "{ty} {text}");
+    }
+}
+
+#[test]
+fn explicit_variant_text_distinguishes_a_number_from_a_string_and_rejects_bad_json() {
+    let result = |value: Value| SqlResult {
+        names: vec!["v".into()],
+        types: vec![json!("variant")],
+        rows: vec![vec![value]],
+    };
+    for (cell, expected) in [
+        (json!({"$variant":"6.120"}), "6.12"),
+        (json!("6.12"), r#""6.12""#),
+        (
+            SqlResult::variant_cell(json!({"$variant":"6.12"})),
+            r#"{"$variant":"6.12"}"#,
+        ),
+        (
+            SqlResult::variant_json(r#"{"b":0,"a":[2,1]}"#).unwrap(),
+            r#"{"a":[2,1],"b":0}"#,
+        ),
+    ] {
+        assert_eq!(
+            QueryResult::try_from(result(cell)).unwrap().rows[0][0].as_deref(),
+            Some(expected)
+        );
+    }
+    for bad in [json!({"$variant":"0,1"}), json!({"$variant":1})] {
+        assert!(QueryResult::try_from(result(bad)).is_err());
+    }
+}

@@ -3,6 +3,7 @@
 
 mod baseline;
 mod stream;
+mod wire;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -207,7 +208,11 @@ where
         stream::run(&mut command, request, limit)?
     } else {
         let input = serde_json::to_vec(&request)?;
-        serde_json::from_slice(&batch(command, input)?)?
+        let output = batch(command, input)?;
+        serde_json::from_slice::<Vec<&serde_json::value::RawValue>>(&output)?
+            .into_iter()
+            .map(|raw| wire::observation(raw.get()))
+            .collect::<io::Result<_>>()?
     };
     let end = SystemTime::now();
     let observations = replies

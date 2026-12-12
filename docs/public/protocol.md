@@ -194,7 +194,20 @@ ignores row order and counts duplicates.
 | Maps | Lists of key-value pairs |
 | Day-time intervals | Microseconds |
 | Calendar and year-month intervals | Spark's JSON text |
-| VARIANT | Decoded JSON value |
+| VARIANT | Decoded JSON value, with the null rule below |
+
+In a VARIANT column, send `null` for SQL NULL and `{"$variant":null}` for
+the result of `parse_json('null')`. Leave nulls inside JSON arrays and
+objects alone. If the JSON object itself has just one key named
+`$variant`, wrap it once. For example, the object `{"$variant":1}`
+becomes `{"$variant":{"$variant":1}}`. This rule applies to source builds
+of the shared and documented formats. Arrow adapters handle it automatically.
+
+Keep every digit of a VARIANT number. If your JSON library rounds
+decimals, send the original JSON text in `$variant`, for example
+`{"$variant":"6.12000000000000001"}`. In Rust, use
+`SqlResult::variant_json` on the original text before parsing it into a
+`serde_json::Value`. Object key order is ignored. Array order matters.
 
 For queries that read the clock, include `window_us: [start, end]`
 alongside `result`. Record UTC microseconds since the Unix epoch immediately

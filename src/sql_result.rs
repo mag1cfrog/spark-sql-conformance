@@ -1,5 +1,7 @@
 //! One engine response for all three reference collections.
 
+mod variant;
+
 use std::io;
 
 use chrono::Timelike;
@@ -265,6 +267,15 @@ fn encode(v: &mut Value, ty: &Value, format: Format) -> io::Result<()> {
 fn scalar(v: &mut Value, name: &str, format: Format) -> io::Result<()> {
     let typed = format == Format::Typed;
     let bad = || invalid(format!("invalid cell for {name}"));
+    // Spark simpleString uses these aliases inside arrays, maps and structs.
+    // Validate their cells just as strictly as the Spark JSON names.
+    let name = match name {
+        "tinyint" => "byte",
+        "smallint" => "short",
+        "int" => "integer",
+        "bigint" => "long",
+        _ => name,
+    };
     match name {
         "float" | "double" => {
             let n = match v.as_str() {
@@ -285,8 +296,7 @@ fn scalar(v: &mut Value, name: &str, format: Format) -> io::Result<()> {
             }
             .into();
         }
-        "variant" if !typed => *v = v.to_string().into(),
-        "variant" => {}
+        "variant" => variant::encode(v, typed)?,
         "boolean" if v.is_boolean() => {}
         "byte" if v.as_i64().is_some_and(|x| i8::try_from(x).is_ok()) => {}
         "short" if v.as_i64().is_some_and(|x| i16::try_from(x).is_ok()) => {}
@@ -303,6 +313,7 @@ fn scalar(v: &mut Value, name: &str, format: Format) -> io::Result<()> {
                 .as_str()
                 .and_then(|s| s.strip_prefix("INTERVAL '"))
                 .and_then(|s| s.strip_suffix("' YEAR TO MONTH"))
+                .filter(|s| valid_year_month(s, name))
                 .ok_or_else(bad)?;
             if !typed {
                 *v = months.into();
@@ -335,6 +346,11 @@ fn scalar(v: &mut Value, name: &str, format: Format) -> io::Result<()> {
             }
             .into();
         }
+        ty if ty.starts_with("decimal(") => {
+            if !valid_decimal(v.as_str().ok_or_else(bad)?, ty) {
+                return Err(bad());
+            }
+        }
         "date" => validate_date(v.as_str().ok_or_else(bad)?)?,
         name if name.starts_with("time(") || matches!(name, "timestamp" | "timestamp_ntz") => {
             *v = temporal_text(v.as_str().ok_or_else(bad)?, name, format)?.into();
@@ -342,6 +358,61 @@ fn scalar(v: &mut Value, name: &str, format: Format) -> io::Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+fn valid_year_month(raw: &str, ty: &str) -> bool {
+    let magnitude = raw.strip_prefix('-').unwrap_or(raw);
+    let Some((years, months)) = magnitude.split_once('-') else {
+        return false;
+    };
+    let (Ok(years), Ok(months)) = (years.parse::<u32>(), months.parse::<u32>()) else {
+        return false;
+    };
+    let limit = if raw.starts_with('-') {
+        i32::MIN.unsigned_abs()
+    } else {
+        i32::MAX as u32
+    };
+    !raw.contains('+')
+        && months < 12
+        && (ty != "interval year" || months == 0)
+        && u64::from(years) * 12 + u64::from(months) <= u64::from(limit)
+}
+
+// Decimal strings preserve the declared scale, including Spark's scientific
+// notation for very small values. Never concatenate unchecked cell text.
+fn valid_decimal(raw: &str, ty: &str) -> bool {
+    let Some((precision, scale)) = ty
+        .strip_prefix("decimal(")
+        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|s| s.split_once(','))
+    else {
+        return false;
+    };
+    let (Ok(precision), Ok(scale)) = (precision.parse::<usize>(), scale.parse::<usize>()) else {
+        return false;
+    };
+    let value = raw.strip_prefix('-').unwrap_or(raw);
+    let (mantissa, exponent) = value.split_once(['e', 'E']).unwrap_or((value, "0"));
+    let Ok(exponent) = exponent.parse::<i64>() else {
+        return false;
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    (1..=38).contains(&precision)
+        && scale <= precision
+        && !whole.is_empty()
+        && !mantissa.ends_with('.')
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+        && exponent == fraction.len() as i64 - scale as i64
+        && mantissa
+            .bytes()
+            .filter(|b| *b != b'.')
+            .skip_while(|b| *b == b'0')
+            .count()
+            <= precision
 }
 
 // The last interval field determines the smallest representable step in microseconds.

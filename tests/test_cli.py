@@ -40,6 +40,17 @@ def adapter(mode):
         if "views" in q:
             assert batch["suite"] == "apache" and q["views"]
             assert all(set(v) == {"name", "sql"} for v in q["views"])
+    if mode in ("variant_precision", "stream_variant_precision"):
+        # Keep the decimal token out of Python's binary float conversion.
+        case, = batch["cases"]
+        reply = {"id": case["id"], "ansi": case["ansi"],
+                 "result": {"names": ["price"], "types": ["variant"], "rows": [["price_token"]]}}
+        if mode.startswith("stream_"):
+            print(json.dumps({"ready": True}), flush=True)
+        else:
+            reply = [reply]
+        print(json.dumps(reply).replace('"price_token"', '6.12000000000000001'))
+        return
     if mode.startswith("stream_"):
         print(json.dumps({"ready": True}), flush=True)
         if mode == "stream_resume":
@@ -95,6 +106,9 @@ def adapter(mode):
                     "ipc_width": {"types": ["integer"]},
                     "ipc_mixed": {"schema": [], "rows": []},
                 }[mode])
+        elif mode == "variant_null":
+            cell = {"$variant": None} if case["ansi"] else None
+            entry["result"] = {"names": ["v"], "types": ["variant"], "rows": [[cell]]}
         elif mode == "common":
             entry["result"] = {
                 "empty_rollup": {"names": ["n", "total"], "types": ["long", "long"], "rows": [[0, None]]},
@@ -143,6 +157,24 @@ class Cli(unittest.TestCase):
              str(Path(__file__).resolve()), "--adapter", mode, "--suite", "child argument"],
             cwd=ROOT, text=True, capture_output=True, timeout=180,
         )
+
+    def test_variant_values_survive_the_wire_format(self):
+        for case, mode, passed in [
+            ("scalar.variant.try_parse_json/02", "variant_null", 1),
+            ("variant-field-extractions.sql#11", "variant_precision", 0),
+            ("variant-field-extractions.sql#11", "stream_variant_precision", 0),
+        ]:
+            with self.subTest(mode=mode):
+                flags = ("--stream-timeout-ms", "3000") if mode.startswith("stream_") else ()
+                run = self.run_cli("run", "--case", case, "--format", "json", *flags, "--", mode=mode)
+                self.assertEqual(run.returncode, 1, run.stderr)
+                result = json.loads(run.stdout)
+                self.assertEqual(result["summary"]["passed"], passed)
+                failure, = result["suites"][0]["failures"]
+                self.assertEqual(failure["kind"], "value_mismatch")
+                self.assertTrue(failure["ansi"])
+                if mode.endswith("variant_precision"):
+                    self.assertIn("6.12000000000000001", failure["reason"])
 
     def test_input_modes_are_explicit_and_cannot_share_a_baseline(self):
         args = ("run", "--suite", "registered", "--case", "empty_rollup", "--format", "json")

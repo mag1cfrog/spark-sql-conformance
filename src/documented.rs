@@ -18,6 +18,9 @@ pub fn documented_examples() -> serde_json::Result<Suite<Outcome<TypedRows>>> {
 /// binary as base64, and dates and times as ISO strings. Arrays and structs
 /// are ordered lists. Maps are unordered lists of key-value pairs. Day-time intervals
 /// use microseconds. Calendar and year-month intervals use Spark's JSON text.
+/// For a non-null VARIANT, use [crate::SqlResult::variant_cell] to encode
+/// its decoded value or [crate::SqlResult::variant_json] for exact JSON text.
+/// SQL NULL is always [Value::Null].
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypedRows {

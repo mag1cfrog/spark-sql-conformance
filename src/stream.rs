@@ -93,7 +93,7 @@ pub(super) fn run<T: DeserializeOwned>(
             let deadline = Instant::now() + limit;
             let status = match lines.recv_timeout(limit) {
                 Ok(line) => {
-                    let obs: Observation<T> = serde_json::from_str(&line?)?;
+                    let obs: Observation<T> = super::wire::observation(&line?)?;
                     let Some(case) = cases.get(completed) else {
                         return Err(invalid("unexpected extra streamed result"));
                     };
