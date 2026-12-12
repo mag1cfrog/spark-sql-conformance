@@ -20,7 +20,6 @@ REASONS = {
     "functions": "Needs test-only UDF, UDAF or UDTF registration",
     "import": "Imports SQL from another test script",
     "configuration": "Requires a session setting or a configuration matrix",
-    "time_type": "Requires spark.sql.timeType.enabled",
     "time_zone": "Golden timestamps depend on a non-UTC session",
     "view_changes": "Redefines a view during the script",
     "commands": "Includes SQL commands beyond read-only queries and local sample views",
@@ -35,9 +34,7 @@ DEPENDENCIES = {
     "subquery/subquery-in-from.sql": "shared_tables",
     "datetime-formatting.sql": "time_zone",
     "try_datetime_functions.sql": "time_zone",
-    "time.sql": "time_type",
-    "timestamp.sql": "time_type",
-    "typeCoercion/native/implicitTypeCasts.sql": "time_type",
+    "timestamp.sql": "time_zone",
 }
 BLOCK = re.compile(
     r"^-- !query\n(.*?)\n-- !query schema\n(.*?)\n-- !query output\n(.*?)(?=\n\n\n-- !query\n|\n?\Z)",

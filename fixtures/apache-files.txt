@@ -103,3 +103,5 @@ vector-agg.sql
 vector-distance.sql
 vector-norm.sql
 xml-functions.sql
+time.sql
+typeCoercion/native/implicitTypeCasts.sql

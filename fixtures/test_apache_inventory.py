@@ -28,16 +28,16 @@ class Inventory(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         # Once 0.1 is complete, removing even one entire file must fail CI.
-        self.assertEqual((data["eligible_files"], data["eligible_queries"]), (105, 5758))
+        self.assertEqual((data["eligible_files"], data["eligible_queries"]), (107, 6085))
         self.assertEqual((data["default_files"], data["golden_blocks"]), (349, 19284))
         self.assertEqual(data["java21_variants"], 7)
         self.assertEqual(data["without_default_golden"], ["ignored.sql"])
         self.assertEqual(data["counts"]["pending"]["files"], 0)
         self.assertEqual(data["counts"]["imported"], {
-            "files": 105, "golden_blocks": 5912, "queries": 5758,
-            "expected_rows": 3987, "expected_errors": 1771,
+            "files": 107, "golden_blocks": 6243, "queries": 6085,
+            "expected_rows": 4264, "expected_errors": 1821,
         })
-        self.assertEqual(sum(data["deferred_by_reason"].values()), 244)
+        self.assertEqual(sum(data["deferred_by_reason"].values()), 242)
         for f in data["files"]:
             self.assertIn(f["group"], data["reasons"])
         del snapshot["files"]["limit.sql"]
@@ -61,6 +61,17 @@ class Inventory(unittest.TestCase):
                 self.assertEqual(inventory.classify("x.sql", source, queries), (group, []))
         self.assertEqual(inventory.classify("limit.sql", "", ["SELECT * FROM testdata"])[0],
                          "shared_tables")
+
+    def test_time_support_and_session_time_zone_are_separate(self):
+        files = json.loads(inventory.MANIFEST.read_text(encoding="utf-8"))["files"]
+        for path, setup in [("time.sql", [1, 2, 3]), ("typeCoercion/native/implicitTypeCasts.sql", [1])]:
+            with self.subTest(path=path):
+                self.assertEqual(files[path]["group"], "static_inputs")
+                self.assertEqual(files[path]["setup"], setup)
+                self.assertNotIn(path, inventory.DEPENDENCIES)
+        self.assertEqual(files["timestamp.sql"]["group"], "time_zone")
+        self.assertEqual(inventory.classify("timestamp.sql", "", ["SELECT timestamp_seconds(0)"]),
+                         ("time_zone", []))
 
     def test_unhandled_shapes_and_jvm_exceptions_stay_in_scope(self):
         text = golden(

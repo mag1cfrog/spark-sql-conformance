@@ -19,23 +19,23 @@ spark-sql-conformance reference --format json > reference.json
 
 The binary includes the PySpark script and all three suites. Once installed,
 you can run it outside the checkout. A full reference run should pass all
-8,646 executions. Of these, 6,691 expect rows and 1,955 expect a specific SQL
+8,973 executions. Of these, 6,968 expect rows and 2,005 expect a specific SQL
 error. Some examples share the same SQL or run twice under different ANSI
-settings. The three suites contain 7,115 distinct SQL statements.
+settings. The three suites contain 7,420 distinct SQL statements.
 
 | Suite | Executions | What the suite checks |
 | --- | ---: | --- |
 | `registered` | 24 | 12 queries over two input tables, with ANSI mode off and on |
 | `documented` | 2,864 | 1,432 documented examples in both ANSI modes |
-| `apache` | 5,758 | Queries from 105 Apache Spark golden files, with ANSI mode on |
+| `apache` | 6,085 | Queries from 107 Apache Spark golden files, with ANSI mode on |
 
 Both `reference` and `run` default to `--suite all`. The documented examples
 include Spark's built-in function examples and extra calls for aliases,
 operators and optional arguments.
 
 The Apache suite covers the complete [0.1 selection](#track-apache-imports-for-01)
-from Spark's SQLQueryTestSuite. Of the 5,758 queries, 3,987 expect rows
-and 1,771 expect errors. Query IDs retain the upstream statement numbers,
+from Spark's SQLQueryTestSuite. Of the 6,085 queries, 4,264 expect rows
+and 1,821 expect errors. Query IDs retain the upstream statement numbers,
 including gaps for view setup and cleanup.
 
 To verify the conversion against a Spark v4.2.0 checkout, run the following
@@ -62,9 +62,9 @@ by name. Both `run` and `reference` accept `--profile` and default to `full`.
 
 | Profile | Executions across all suites | What must match |
 | --- | ---: | --- |
-| `data` | 6,691 | Column count, types in column order and row contents |
-| `schema` | 6,691 | Everything in `data` plus recorded top-level column names |
-| `full` | 8,646 | Everything in `schema` plus Spark's expected SQL errors |
+| `data` | 6,968 | Column count, types in column order and row contents |
+| `schema` | 6,968 | Everything in `data` plus recorded top-level column names |
+| `full` | 8,973 | Everything in `schema` plus Spark's expected SQL errors |
 
 ```sh
 spark-sql-conformance run --profile data --format html -- ./my-engine > data.html
@@ -369,14 +369,19 @@ python3 -B fixtures/apache_inventory.py
 python3 -B fixtures/apache_inventory.py --format json > inventory.json
 ```
 
-The 0.1 target covers 105 of the 349 default golden files in
+The 0.1 target covers 107 of the 349 default golden files in
 [Spark 4.2.0](https://github.com/apache/spark/tree/v4.2.0/sql/core/src/test/resources/sql-tests).
-These files contain 5,758 queries that run in ANSI mode and UTC, either
+These files contain 6,085 queries that run in ANSI mode and UTC, either
 on their own or with sample data defined by local temporary views.
-Creating and dropping those views takes 154 more statements. They keep
+Creating and dropping those views takes 158 more statements. They keep
 their original numbers and contribute no queries to the score.
 Seven Java 21 output variants share their default file's entry.
 `ignored.sql` has no golden output.
+
+The reference session enables the TIME type, so the suite includes
+`time.sql` and `typeCoercion/native/implicitTypeCasts.sql`. The golden
+answers in `timestamp.sql` depend on a non-UTC session, so the inventory
+lists that file as deferred.
 
 Count a file only when the suite includes every query exactly once,
 including queries that should raise errors. A file stays pending when
