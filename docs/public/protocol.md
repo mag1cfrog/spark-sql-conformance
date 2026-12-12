@@ -1,0 +1,119 @@
+# JSON protocol
+
+Each process reads one JSON object and writes one array of observations.
+See [the complete request and reply](adapters.md#follow-one-request) for
+a working example.
+
+## Request fields
+
+| Field | Meaning |
+| --- | --- |
+| `suite` | `documented` or `apache`. An absent field means `registered`. |
+| `spark_version` | Spark release used to record the answers. |
+| `timezone` | Session time zone, currently `UTC`. |
+| `tables` | Map from view name to SQL for the whole suite. |
+| `cases` | Array of objects with `id`, `ansi`, `sql` and optional `views`. |
+
+## Apache views
+
+```json
+{
+  "id": "typeCoercion/native/division.sql#2",
+  "ansi": true,
+  "sql": "SELECT cast(1 as tinyint) / cast(1 as tinyint) FROM t",
+  "views": [{"name":"t","sql":"SELECT 1"}]
+}
+```
+
+Each `views` array describes all local inputs for that query. Treat a
+missing array as empty. When the list changes, clear the previous local
+views and register the new ones in order. A later view can reference an
+earlier one. The same name can mean different things in different files.
+Following this rule also lets you run a single case in isolation.
+
+## Registered and Apache results
+
+Return the executed columns in `result.schema` and rows in `result.rows`.
+The example below is a single observation. Wrap all observations in an array.
+
+```json
+{
+  "id": "empty_rollup",
+  "ansi": false,
+  "result": {
+    "schema": [{"name": "n", "type": "long"}, {"name": "total", "type": "long"}],
+    "rows": [["0", null]]
+  }
+}
+```
+
+Send rows in execution order. The checker accepts any order for Apache
+queries without an outer `ORDER BY`. It always counts duplicates.
+
+- Encode non-null cells as text. Use JSON `null` for SQL NULL and
+  `"NULL"` for the four-letter string.
+- Use `byte`, `short`, `integer` and `long` for top-level integer types.
+  Preserve decimal scale and use lowercase booleans. The checker compares
+  finite floats at their declared width without a tolerance.
+- Encode binary as base64 and dates as `YYYY-MM-DD`. Use UTC for timestamps,
+  with a space between date and time and six fractional digits when
+  microseconds are nonzero.
+- Encode an `array<int>` or `array<timestamp>` cell as a compact JSON
+  string such as `"[2,null,1]"`. Keep element order. Quote timestamp
+  elements and use the same UTC format as scalar timestamps.
+- For other Apache complex values, use Spark's `simpleString` type and
+  `HiveResult` text. Keep field names, interval units, collation and nested
+  element order. A `struct<a:int>` containing 1 has the text `{"a":1}`.
+
+## Documented results
+
+Send Spark JSON types in column order in `result.types`. The checker
+ignores row order and counts duplicates.
+
+```json
+{
+  "id": "aggregate.aggregate.any/01",
+  "ansi": false,
+  "result": {"types": ["boolean"], "rows": [[true]]}
+}
+```
+
+| Value | Encoding |
+| --- | --- |
+| Integers and booleans | Native JSON values |
+| Decimals | Strings that preserve scale |
+| Floats | Strings in Python's `float.hex()` format |
+| Binary | Base64 |
+| Dates and times | ISO format |
+| Arrays and structs | Ordered lists |
+| Maps | Lists of key-value pairs |
+| Day-time intervals | Microseconds |
+| Calendar and year-month intervals | Spark's JSON text |
+| VARIANT | Decoded JSON value |
+
+For queries that read the clock, include `window_us: [start, end]`
+alongside `result`. Record UTC microseconds since the Unix epoch immediately
+before and after execution. You can send this field for every query.
+
+## Errors and unsupported queries
+
+Each observation contains exactly one of `result`, `error`, `unsupported`
+or `runner_error`. These examples show the three failure shapes.
+
+```json
+[
+  {"id": "try_element_at.sql#1", "ansi": true, "error": "INVALID_INDEX_OF_ZERO"},
+  {"id": "example", "ansi": true, "error": "DIVIDE_BY_ZERO", "types": ["double"]},
+  {"id": "example", "ansi": false, "unsupported": "window functions"},
+  {"id": "other", "ansi": true, "runner_error": "query timed out"}
+]
+```
+
+Use the Spark condition for a SQL error. Include `types` if a documented
+query resolved its types before it failed. Nine Apache overflow cases
+lack a structured condition. Return the underlying
+`java.lang.ArithmeticException` even if Spark wraps it in a task failure.
+
+Use `unsupported` when the engine lacks a feature. Use `runner_error`
+when the adapter cannot run or convert a case. Both count as failures
+in the [report](reports.md).

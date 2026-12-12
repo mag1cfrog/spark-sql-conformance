@@ -1,0 +1,70 @@
+# Read a report
+
+Open the [sample report](sample-report.html) and expand the query.
+The two result panels show the same column type, `string`, but different
+values, `11` and `3137`. This counts as a value mismatch even in the
+`data` profile.
+
+## Find a failure
+
+```sh
+spark-sql-conformance run --format html -- ./my-engine > report.html
+```
+
+Open `report.html` locally. Search by SQL or case ID, or filter by
+suite, ANSI setting and failure kind. Filters change the list on screen
+without changing the scores. The file embeds the queries, input views
+and returned data. Share it only with people who can see those results.
+
+To rerun a case, copy its ID and ANSI setting into the
+[CLI](cli.md#rerun-a-failure).
+
+## Read the scores
+
+`compatibility_percent` is 100 times the number of passes divided by
+the number of executions in the selected [profile](profiles.md).
+Each ANSI setting counts separately. A matching SQL error counts as a
+pass when the condition and any required types match.
+
+The `--format json` option writes one object to stdout.
+
+| Field | Contents |
+| --- | --- |
+| `report_version` | Version of the JSON report format |
+| `profile` | Selected comparison profile |
+| `summary` | Pass count, total, percentage and failures by kind |
+| `coverage` | Separate passed and total counts for `expected_rows` and `expected_sql_error` |
+| `row_comparison` | Scores for successful Spark queries using the same engine replies |
+| `suites` | One entry per suite with its name, profile, Spark version, `suite_sha256`, summary, coverage, row comparison and failures |
+
+Within `row_comparison`, `total` counts queries for which Spark returned
+rows. Compare `data_passed` with `schema_passed` to see how many failures
+come from top-level column names alone. The difference appears in
+`column_names_only`. A query with both a wrong name and a wrong value
+fails both checks and contributes nothing to that difference.
+
+## Failure kinds
+
+Each failed case contributes once. The JSON `failures` list follows
+query order and gives `id`, `ansi`, `kind` and `reason`.
+
+| Kind | What to check |
+| --- | --- |
+| `value_mismatch` | Values, nulls, row order and duplicates |
+| `type_mismatch` | Column count, types or recorded names |
+| `error_mismatch` | A result where Spark raised an error, an unexpected error or a different error condition |
+| `unsupported` | A feature your engine reports as unavailable |
+| `runner_error` | A missing reply or a problem executing or converting a query |
+
+## Exit codes
+
+| Code | Default meaning for `run` and `reference` |
+| ---: | --- |
+| 0 | Every selected case passed. |
+| 1 | The report is complete and at least one case failed. |
+| 2 | Usage error, failed process or invalid batch. There is no score. |
+
+Duplicate or unexpected replies and invalid time windows invalidate
+the batch. In JSON mode, execution failures produce an `error` field
+instead of a partial score. Usage errors go to stderr. A
+[baseline](baseline.md) changes which failures make `run` exit with 1.

@@ -1,0 +1,59 @@
+site_name: Spark SQL Conformance
+site_url: https://mag1cfrog.github.io/spark-sql-conformance/
+site_description: Compare SQL results and errors with Apache Spark 4.2.0 from Rust or the command line.
+repo_name: mag1cfrog/spark-sql-conformance
+repo_url: https://github.com/mag1cfrog/spark-sql-conformance
+docs_dir: public
+site_dir: .site
+
+theme:
+  name: material
+  variant: modern
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+  palette:
+    - scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+plugins:
+  - search
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.inlinehilite
+  - pymdownx.highlight:
+      anchor_linenums: false
+
+nav:
+  - Start here:
+      - Compare one query: index.md
+      - CLI reference: cli.md
+  - Connect an engine:
+      - First Rust test: rust.md
+      - Rust sessions and Arrow: sessions.md
+      - Other languages: adapters.md
+      - JSON protocol: protocol.md
+  - Results:
+      - Choose a profile: profiles.md
+      - Read a report: reports.md
+      - Catch regressions in CI: baseline.md
+  - Test suites:
+      - Coverage: suites.md
+      - Rebuild PySpark answers: capture.md
+      - Import Apache golden files: apache.md
+  - Rust API: https://docs.rs/spark-sql-conformance/

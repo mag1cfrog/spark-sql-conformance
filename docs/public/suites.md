@@ -1,0 +1,49 @@
+# Test suite coverage
+
+The 0.1 release checks **8,973 executions** of **7,420 distinct SQL
+statements** against Apache Spark 4.2.0. Some examples share the same
+SQL. Each ANSI setting is a separate execution.
+
+| Suite | Expected results | Expected errors | Total |
+| --- | ---: | ---: | ---: |
+| `registered` | 24 | 0 | 24 |
+| `documented` | 2,680 | 184 | 2,864 |
+| `apache` | 4,264 | 1,821 | 6,085 |
+| **All suites** | **6,968** | **2,005** | **8,973** |
+
+Run `spark-sql-conformance reference --format json > reference.json` with
+Java 21 and `uv` to verify the full selection against PySpark. Run
+[one suite or case](cli.md) to investigate a difference.
+
+## Registered tables
+
+Twelve queries run with ANSI mode off and on over two input views,
+`customers` and `active`. Use this suite to check how an engine handles
+table registration, joins, aggregates and windows. View definitions travel
+with the [request](protocol.md#request-fields).
+
+## Documented functions
+
+The suite runs 1,432 examples in both ANSI modes. It includes Spark's
+built-in function examples and extra calls for aliases, operators and
+optional arguments. The checker compares types and rows without requiring
+top-level names. See [how to rebuild the answers](capture.md).
+
+## Apache golden files
+
+The [0.1 selection](apache.md) covers 107 of Spark's 349 default golden
+files. Each query runs with ANSI on in UTC, either on its own or with
+local temporary views. Each ID keeps the original file path and statement
+number. Gaps in numbering account for view setup and cleanup.
+
+## Export the registered suite to SQLLogicTest
+
+From the repository root, export the queries for the
+[Apache DataFusion Spark runner](https://github.com/apache/datafusion-spark/tree/main/crates/sqllogictest/scripts).
+
+```sh
+cargo run --locked --example export_slt > analytics.slt
+```
+
+SQLLogicTest type letters group integer widths and decimal precisions.
+Use the [Rust checker](sessions.md) when you need exact types and column names.

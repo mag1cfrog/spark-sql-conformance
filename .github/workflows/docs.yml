@@ -1,0 +1,61 @@
+name: Docs
+
+on:
+  pull_request:
+    paths: &docs
+      - docs/**
+      - README.md
+      - .github/workflows/docs.yml
+      - .github/actions/rust/**
+      - src/**
+      - fixtures/documented.json
+      - Cargo.toml
+      - Cargo.lock
+  push:
+    branches: [main]
+    paths: *docs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build docs and run the SQLite example
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.10.0"
+          enable-cache: true
+          cache-dependency-glob: docs/uv.lock
+      - run: uv run --locked --project docs python docs/build.py
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name == 'push'
+        with:
+          path: docs/.site
+
+  deploy:
+    name: Deploy docs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment
