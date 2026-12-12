@@ -6,9 +6,10 @@ results. You only need Spark to verify the reference answers.
 
 ## Check the reference answers
 
-From the `conformance` directory, install the CLI with Cargo. Put `uv` and
-Java on your path. The reference run uses a local Spark session and has been
-tested with Java 21. On the first run, `uv` downloads PySpark 4.2.0.
+Install the CLI from the `conformance` directory with Cargo. To check the
+reference answers, put `uv` and Java on your path. The CLI runs Spark
+locally. We tested it with Java 21. On the first run, `uv` downloads
+PySpark 4.2.0.
 
 ```sh
 cargo install --locked --path .
@@ -28,10 +29,14 @@ settings. The three suites contain 3,925 distinct SQL statements.
 | `documented` | 2,864 | 1,432 documented examples in both ANSI modes |
 | `apache` | 2,531 | Queries from 19 Apache Spark golden files, with ANSI mode on |
 
-Both `reference` and `run` default to `--suite all`. The Apache selection
-covers part of Spark's SQLQueryTestSuite. Seven files start with a
-temporary view. The suite supplies the view as an input and keeps the
-original statement numbers, so the first query in those files is `#2`.
+Both `reference` and `run` default to `--suite all`. The documented examples
+include Spark's built-in function examples and extra calls for aliases,
+operators and optional arguments.
+
+The Apache selection covers part of Spark's SQLQueryTestSuite. Seven
+files start with a temporary view. The suite supplies the view as an
+input and keeps the original statement numbers, so the first query in
+those files is `#2`.
 To verify the conversion against a Spark v4.2.0 checkout, run the following
 from the crate directory.
 
