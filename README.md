@@ -36,7 +36,8 @@ operators and optional arguments.
 The Apache selection covers part of Spark's SQLQueryTestSuite. Ten
 files start with a temporary view. The suite supplies the view as an
 input and keeps the original statement numbers, so the first query in
-those files is `#2`.
+those files is `#2`. The [coverage inventory](#track-apache-imports-for-01)
+lists the remaining files and explains which ones belong in 0.1.
 
 To verify the conversion against a Spark v4.2.0 checkout, run the following
 from the crate directory.
@@ -286,6 +287,47 @@ The command exits with code 1 for any regression, changed failure kind or
 current runner error. It exits with code 0 if all remaining failures match
 the baseline. Text output omits repeated known failures. The `reference`
 command requires every selected case to pass.
+
+## Track Apache imports for 0.1
+
+From the crate directory, use Python 3.10 or later to check import progress
+offline. The JSON report lists each file as `imported`, `pending` or
+`deferred`. Look up its `group` in `reasons` to see why it belongs there.
+
+```sh
+python3 -B fixtures/apache_inventory.py
+python3 -B fixtures/apache_inventory.py --format json > inventory.json
+```
+
+The 0.1 target covers 105 of the 349 default golden files in
+[Spark 4.2.0](https://github.com/apache/spark/tree/v4.2.0/sql/core/src/test/resources/sql-tests).
+These files contain 5,758 queries that run in ANSI mode and UTC, either
+on their own or with sample data defined by local temporary views.
+Creating and dropping those views takes 154 more statements. They keep
+their original numbers and contribute no queries to the score.
+Seven Java 21 output variants share their default file's entry.
+`ignored.sql` has no golden output.
+
+Count a file only when the suite includes every query exactly once,
+including queries that should raise errors. A file stays pending when
+the importer cannot represent a result yet. Files that need shared test
+tables, special session settings, other scripts or additional commands
+are examples of deferred work. The inventory measures imports only.
+Use `reference` to check answers against PySpark.
+
+To check the inventory and packaged answers against a Spark v4.2.0
+checkout, run the following command. Add `--require-complete` to exit
+with code 1 if any target file is pending. Invalid inputs or a mismatch
+with the snapshot produce exit code 2.
+
+```sh
+python3 -B fixtures/apache_inventory.py --check "$SPARK_SRC/sql/core/src/test/resources/sql-tests"
+```
+
+Adding imports updates the counts automatically. Use `--write` in place
+of `--check` only when revising the snapshot. Review the changes to
+`fixtures/apache-inventory.json` for dependencies that the SQL syntax
+alone cannot reveal.
 
 ## Export SQLLogicTest
 

@@ -119,6 +119,10 @@ def convert(name, source, golden, tables=None):
         yield {"id": case_id, "ansi": True, "sql": sql, **answer(schema, output)}
 
 
+def source_digest(source, golden):
+    return hashlib.sha256((source + "\0" + golden).encode()).hexdigest()
+
+
 def export(root):
     cases = []
     hashes = {}
@@ -129,7 +133,7 @@ def export(root):
         if result.with_suffix(".out.java21").exists():
             raise ValueError(f"{name} needs Java-specific golden selection")
         golden = result.read_text(encoding="utf-8")
-        hashes[name] = hashlib.sha256((source + "\0" + golden).encode()).hexdigest()
+        hashes[name] = source_digest(source, golden)
         for case in convert(name, source, golden, tables):
             cases.append(json.dumps(case, separators=(",", ":")))
     header = {"spark_version": "4.2.0", "timezone": "UTC", "tables": tables, "source_sha256": hashes}
