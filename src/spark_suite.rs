@@ -6,25 +6,34 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    Expectation, Observation, Outcome, Profile, RunReport, SetupFailure, SqlResult, Suite,
-    SuiteReport, View, apache_queries, documented_examples, registered_queries, runner::micros,
+    Expectation, InputMode, Observation, Outcome, Profile, RunReport, SetupFailure, SqlResult,
+    Suite, SuiteReport, View, apache_queries, documented_examples, registered_queries,
+    runner::micros,
 };
 
-/// One query and the complete ordered list of views it needs. Only the
+/// One query and the complete ordered list of tables it needs. Only the
 /// checker has the Spark answer.
-#[derive(Debug, Clone, Copy)]
-pub struct SparkCase<'a> {
+#[derive(Debug)]
+pub struct SparkCase<'a, T = View> {
     id: &'a str,
     sql: &'a str,
     ansi: bool,
     timezone: &'a str,
-    tables: &'a [View],
+    tables: &'a [T],
     reset_session: bool,
     started: &'a OnceLock<SystemTime>,
     finished: &'a OnceLock<SystemTime>,
 }
 
-impl<'a> SparkCase<'a> {
+// Copy the references without requiring the tables themselves to be Copy.
+impl<T> Copy for SparkCase<'_, T> {}
+impl<T> Clone for SparkCase<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, T> SparkCase<'a, T> {
     pub fn id(&self) -> &'a str {
         self.id
     }
@@ -60,8 +69,9 @@ impl<'a> SparkCase<'a> {
         self.reset_session
     }
 
-    /// Register these SELECT statements as views in order after each reset.
-    pub fn tables(&self) -> &'a [View] {
+    /// Register these inputs in order after each reset. By default they
+    /// are SQL views. With `with_arrow_inputs` they are Arrow IPC streams.
+    pub fn tables(&self) -> &'a [T] {
         self.tables
     }
 }
@@ -147,15 +157,32 @@ impl From<serde_json::Error> for ExecutionError {
     }
 }
 
+type LoadTables<T> = fn(&str, &str, bool, Vec<View>) -> io::Result<Vec<T>>;
+
 /// A query selection across the Spark 4.2 collections. Defaults to Full.
 /// Empty selections fail before the engine receives any query.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 #[must_use]
-pub struct SparkSuite {
+pub struct SparkSuite<T = View> {
     collection: Option<&'static str>,
     profile: Profile,
     id: Option<String>,
     ansi: Option<bool>,
+    mode: InputMode,
+    load: LoadTables<T>,
+}
+
+impl Default for SparkSuite {
+    fn default() -> Self {
+        Self {
+            collection: None,
+            profile: Profile::default(),
+            id: None,
+            ansi: None,
+            mode: InputMode::Sql,
+            load: |_, _, _, views| Ok(views),
+        }
+    }
 }
 
 impl SparkSuite {
@@ -180,6 +207,23 @@ impl SparkSuite {
             ..Self::all()
         }
     }
+
+    /// Supply Spark's materialized input tables to the callback. Only
+    /// setup changes. Execute the original query SQL in the engine.
+    #[cfg(feature = "arrow")]
+    pub fn with_arrow_inputs(self) -> SparkSuite<crate::ArrowTable> {
+        SparkSuite {
+            collection: self.collection,
+            profile: self.profile,
+            id: self.id,
+            ansi: self.ansi,
+            mode: InputMode::Arrow,
+            load: crate::arrow::inputs::load,
+        }
+    }
+}
+
+impl<T> SparkSuite<T> {
     pub fn with_profile(mut self, profile: Profile) -> Self {
         self.profile = profile;
         self
@@ -196,7 +240,7 @@ impl SparkSuite {
     /// Run a synchronous executor returning SqlResult or ArrowResult.
     pub fn run<R>(
         &self,
-        mut execute: impl FnMut(SparkCase<'_>) -> Result<R, ExecutionError>,
+        mut execute: impl FnMut(SparkCase<'_, T>) -> Result<R, ExecutionError>,
     ) -> io::Result<RunReport>
     where
         R: TryInto<SqlResult>,
@@ -209,7 +253,7 @@ impl SparkSuite {
     /// across calls and replace it when [SparkCase::reset_session] is true.
     pub async fn run_async<R>(
         &self,
-        mut execute: impl AsyncFnMut(SparkCase<'_>) -> Result<R, ExecutionError>,
+        mut execute: impl AsyncFnMut(SparkCase<'_, T>) -> Result<R, ExecutionError>,
     ) -> io::Result<RunReport>
     where
         R: TryInto<SqlResult>,
@@ -246,7 +290,7 @@ impl SparkSuite {
         &self,
         name: &str,
         mut suite: Suite<E>,
-        execute: &mut impl AsyncFnMut(SparkCase<'_>) -> Result<R, ExecutionError>,
+        execute: &mut impl AsyncFnMut(SparkCase<'_, T>) -> Result<R, ExecutionError>,
         reports: &mut Vec<SuiteReport>,
     ) -> io::Result<()>
     where
@@ -263,14 +307,7 @@ impl SparkSuite {
         if suite.cases.is_empty() {
             return Ok(());
         }
-        let mut tables: Vec<_> = suite
-            .tables
-            .iter()
-            .map(|(name, sql)| View {
-                name: name.clone(),
-                sql: sql.clone(),
-            })
-            .collect();
+        let mut tables = Vec::new();
         let mut state = Session::default();
         let mut observations = Vec::with_capacity(suite.cases.len());
         let start = SystemTime::now();
@@ -279,8 +316,12 @@ impl SparkSuite {
                 || case.ansi != suite.cases[i - 1].ansi
                 || case.views != suite.cases[i - 1].views;
             if reset_session {
-                tables.truncate(suite.tables.len());
-                tables.extend_from_slice(&case.views);
+                tables = (self.load)(
+                    &suite.spark_version,
+                    &suite.timezone,
+                    case.ansi,
+                    suite.input_views(case),
+                )?;
                 state.blocked = false;
             }
             let started = OnceLock::new();
@@ -322,6 +363,7 @@ impl SparkSuite {
             name,
             suite,
             self.profile,
+            self.mode,
             &observations,
             start..=SystemTime::now(),
         )?;
@@ -362,7 +404,7 @@ impl Session {
 
     fn failure<T>(
         &mut self,
-        case: SparkCase<'_>,
+        case: SparkCase<'_, impl Sized>,
         error: ExecutionError,
         check_types: bool,
     ) -> Outcome<T> {

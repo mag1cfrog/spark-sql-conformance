@@ -60,7 +60,7 @@ pre { background: #f1f5f6; padding: 10px; border-radius: 6px; max-height: 360px;
 <script>
 "use strict";
 const el = id => document.getElementById(id);
-const {profile, summary, row_comparison: rows, suites, comparison} = JSON.parse(el("report").textContent);
+const {profile, input_mode, summary, row_comparison: rows, suites, comparison} = JSON.parse(el("report").textContent);
 const fmt = n => n.toLocaleString("en-US");
 function add(parent, tag, text, cls = "") {
     const node = document.createElement(tag);
@@ -74,7 +74,9 @@ function score(label, passed, total) {
     add(box, "strong", total ? (100 * passed / total).toFixed(2) + "%" : "N/A");
     add(box, "small", fmt(passed) + " / " + fmt(total) + " passed");
 }
-el("profile").textContent = "Spark " + suites[0].spark_version + " / " + profile + " profile";
+const arrow = input_mode === "arrow";
+el("profile").textContent = "Spark " + suites[0].spark_version + " / " + profile + " profile / " + (arrow ? "Arrow" : "SQL") + " inputs";
+if (arrow) add(el("rules"), "p", "Spark prepared the input tables. The engine ran the original queries.");
 if (profile === "full") score("Full", summary.passed, summary.total);
 if (profile === "schema") score("Schema", rows.schema_passed, rows.total);
 score("Data", rows.data_passed, rows.total);
@@ -147,8 +149,9 @@ function renderCase(q) {
         add(add(pair, "div", "Engine reply"), "pre", q.actual ?? "Missing reply");
         if (q.engineMessage) add(add(body, "div", "Original engine error"), "pre", q.engineMessage);
         if (q.window_us) add(body, "p", "Execution window in Unix microseconds / " + q.window_us.join(" to "), "muted");
-        for (const [name, sql] of Object.entries(q.tables)) add(add(body, "div", "Input view / " + name), "pre", sql);
-        for (const {name, sql} of q.views) add(add(body, "div", "Input view / " + name), "pre", sql);
+        const label = arrow ? "Source SQL for Arrow input / " : "Input view / ";
+        for (const [name, sql] of Object.entries(q.tables)) add(add(body, "div", label + name), "pre", sql);
+        for (const {name, sql} of q.views) add(add(body, "div", label + name), "pre", sql);
     };
 }
 let page = 0;

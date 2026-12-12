@@ -32,6 +32,7 @@ The `--format json` option writes one object to stdout.
 | --- | --- |
 | `report_version` | Version of the JSON report format |
 | `profile` | Selected comparison profile |
+| `input_mode` | `sql` if the engine builds the views, `arrow` if it loads [tables prepared by Spark](protocol.md#arrow-inputs) |
 | `summary` | Pass count, total, percentage and failures by kind |
 | `coverage` | Separate passed and total counts for `expected_rows` and `expected_sql_error` |
 | `row_comparison` | Scores for successful Spark queries using the same engine replies |

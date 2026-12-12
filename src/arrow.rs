@@ -1,5 +1,6 @@
 //! Convert small, collected Arrow query results using the suite's result format.
 
+pub(crate) mod inputs;
 mod ipc;
 mod temporal;
 #[cfg(feature = "arrow-variant")]

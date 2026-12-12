@@ -14,27 +14,13 @@ use baseline::Baseline;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use spark_sql_conformance::{
-    Case, Expectation, FailureKind, Observation, Outcome, Profile, REPORT_VERSION, RunReport,
-    SqlResult, Suite, SuiteReport, apache_queries, documented_examples, registered_queries,
-    suite_sha256,
+    Case, Expectation, FailureKind, InputMode, Observation, Outcome, Profile, REPORT_VERSION,
+    RunReport, SqlResult, Suite, SuiteReport, apache_queries, documented_examples,
+    registered_queries,
 };
-
-fn request<T>(suite: &Suite<T>, name: &str) -> Value {
-    let cases: Vec<_> = suite.cases.iter().map(Case::query).collect();
-    let mut batch = json!({
-        "spark_version": suite.spark_version,
-        "timezone": suite.timezone,
-        "tables": suite.tables,
-        "cases": cases,
-    });
-    if name != "registered" {
-        batch["suite"] = json!(name);
-    }
-    batch
-}
 
 enum Executor {
     Reference,
@@ -82,6 +68,7 @@ enum Format {
 
 #[derive(Default)]
 struct Options {
+    inputs: InputMode,
     profile: Profile,
     format: Format,
     id: Option<String>,
@@ -152,10 +139,10 @@ where
         return Ok(None);
     }
     if let Some(previous) = baseline {
-        let suite_sha256 = suite_sha256(&suite, options.profile)?;
+        let suite_sha256 = options.inputs.suite_sha256(&suite, options.profile)?;
         previous.check(name, &suite, &suite_sha256)?;
     }
-    let input = serde_json::to_vec(&request(&suite, name))?;
+    let input = serde_json::to_vec(&options.inputs.request(&suite, name)?)?;
     let mut command = executor.command(&suite.spark_version);
     let start = SystemTime::now();
     let mut child = command
@@ -182,6 +169,7 @@ where
         name,
         suite,
         options.profile,
+        options.inputs,
         &observations,
         start..=end,
     )?))
@@ -194,6 +182,7 @@ const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
   --suite registered|documented|apache|all    Both commands default to all
   --profile data|schema|full                   Default full. Data ignores top-level names.
                                                Data and schema skip expected SQL errors.
+  --inputs sql|arrow                           Default sql. Arrow requires --features arrow.
   --case ID                                    Exact case ID
   --ansi true|false                            Select one ANSI setting
   --baseline FILE                              Compare run with a saved JSON report
@@ -227,6 +216,21 @@ fn main() -> ExitCode {
                 Some("schema") => Profile::Schema,
                 Some("full") => Profile::Full,
                 _ => return usage_error("expected --profile data, schema or full"),
+            };
+        } else if arg == "--inputs" {
+            args.next();
+            options.inputs = match args.next().as_deref().and_then(|s| s.to_str()) {
+                Some("sql") => InputMode::Sql,
+                Some("arrow") if reference => {
+                    return usage_error("reference always uses SQL inputs");
+                }
+                #[cfg(feature = "arrow")]
+                Some("arrow") => InputMode::Arrow,
+                #[cfg(not(feature = "arrow"))]
+                Some("arrow") => {
+                    return usage_error("--inputs arrow requires building with --features arrow");
+                }
+                _ => return usage_error("expected --inputs sql or arrow"),
             };
         } else if arg == "--baseline" {
             if reference {
@@ -299,7 +303,7 @@ fn main() -> ExitCode {
     let profile = options.profile;
     let baseline = match baseline_path
         .as_deref()
-        .map(|path| Baseline::load(path, profile))
+        .map(|path| Baseline::load(path, profile, options.inputs))
         .transpose()
     {
         Ok(baseline) => baseline,
@@ -392,6 +396,12 @@ fn run_suite(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+    use spark_sql_conformance::suite_sha256;
+
+    fn request<T>(suite: &Suite<T>, name: &str) -> Value {
+        InputMode::Sql.request(suite, name).unwrap()
+    }
 
     #[test]
     fn reference_embeds_the_same_adapter_and_pins_the_requested_version() {

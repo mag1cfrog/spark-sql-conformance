@@ -1,7 +1,7 @@
 //! Build the same scores, baseline identities and HTML for the CLI and Rust.
 
 use crate::{
-    Expectation, Observation, Profile, Report, Suite, Summary,
+    Expectation, InputMode, Observation, Profile, Report, Suite, Summary,
     coverage::{Coverage, RowComparison},
 };
 use serde::Serialize;
@@ -12,7 +12,7 @@ use std::{fs, io, path::Path, time::SystemTime};
 /// Format version shared with the CLI baseline reader.
 pub const REPORT_VERSION: u32 = 1;
 
-/// Fingerprint the selected cases, inputs and answers for baseline checks.
+/// Fingerprint the selected cases, SQL inputs and answers for baseline checks.
 // Compute this separately from the executor request. Expected answers must
 // affect baseline identity without being sent to the engine.
 pub fn suite_sha256<T: Serialize + Expectation>(
@@ -36,14 +36,44 @@ pub fn suite_sha256<T: Serialize + Expectation>(
     if profile != Profile::Full {
         data = json!([profile, data]);
     }
+    hash_data(data)
+}
+
+fn hash_data(mut data: Value) -> serde_json::Result<String> {
     data.sort_all_objects();
     let digest = Sha256::digest(serde_json::to_vec(&data)?);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+impl InputMode {
+    /// Include the selected IPC streams in the fingerprint for Arrow runs.
+    /// SQL runs keep their original fingerprints, including older baselines.
+    pub fn suite_sha256<E: Expectation + Serialize>(
+        self,
+        suite: &Suite<E>,
+        profile: Profile,
+    ) -> io::Result<String> {
+        let sql = suite_sha256(suite, profile)?;
+        match self {
+            Self::Sql => Ok(sql),
+            #[cfg(feature = "arrow")]
+            Self::Arrow => {
+                let groups = crate::arrow::inputs::selection(
+                    suite,
+                    suite.with_profile(profile).cases(),
+                    |_, _| {},
+                )?;
+                Ok(hash_data(json!([self, sql, groups]))?)
+            }
+        }
+    }
+}
+
 /// Results for one collection of queries, including its baseline identity.
 #[derive(Serialize)]
 pub struct SuiteReport {
+    #[serde(skip)]
+    input_mode: InputMode,
     pub name: String,
     pub spark_version: String,
     pub suite_sha256: String,
@@ -76,6 +106,7 @@ pub struct SetupFailure {
 #[derive(Serialize)]
 pub struct RunReport {
     report_version: u32,
+    input_mode: InputMode,
     profile: Profile,
     summary: Summary,
     coverage: Coverage,
@@ -91,6 +122,7 @@ impl RunReport {
     pub fn print_summary(&self) {
         let summary = self.summary();
         println!("Profile: {}", self.profile);
+        println!("Inputs: {}", self.input_mode);
         for suite in &self.suites {
             println!(
                 "{}: {}/{} passed against Spark {}",
@@ -127,20 +159,24 @@ impl RunReport {
         }
     }
 
-    /// Combine nonempty collections from the same comparison profile.
+    /// Combine collections with the same comparison profile and input mode.
     pub fn from_suites(suites: Vec<SuiteReport>) -> io::Result<Self> {
-        let profile = suites
-            .first()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "no cases matched the selection",
-                )
-            })?
-            .report
-            .profile();
+        let first = suites.first().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no cases matched the selection",
+            )
+        })?;
+        let profile = first.report.profile();
+        let input_mode = first.input_mode;
         let mut seen = std::collections::BTreeSet::new();
         for s in &suites {
+            if s.input_mode != input_mode {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "all collections must use the same input mode",
+                ));
+            }
             if s.report.profile() != profile || !seen.insert(&s.name) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -150,6 +186,7 @@ impl RunReport {
         }
         Ok(Self {
             report_version: REPORT_VERSION,
+            input_mode,
             profile,
             summary: Summary::from_reports(suites.iter().map(|s| &s.report)),
             coverage: Coverage::combine(&suites),
@@ -164,6 +201,9 @@ impl RunReport {
     }
     pub fn profile(&self) -> Profile {
         self.profile
+    }
+    pub fn input_mode(&self) -> InputMode {
+        self.input_mode
     }
     /// Results for queries where Spark returned rows. Both comparisons
     /// are based on the same executions.
@@ -206,6 +246,7 @@ impl SuiteReport {
         name: &str,
         mut suite: Suite<E>,
         profile: Profile,
+        input_mode: InputMode,
         observations: &[Observation<E::Output>],
         window: std::ops::RangeInclusive<SystemTime>,
     ) -> io::Result<Self>
@@ -227,7 +268,8 @@ impl SuiteReport {
             Coverage::for_suite(&suite, &report, observations)?;
         Ok(Self {
             name: name.into(),
-            suite_sha256: suite_sha256(&suite, profile)?,
+            suite_sha256: input_mode.suite_sha256(&suite, profile)?,
+            input_mode,
             spark_version: suite.spark_version,
             tables: suite.tables,
             report,

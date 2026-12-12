@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use spark_sql_conformance::{FailureKind, Profile, Suite, Summary};
+use spark_sql_conformance::{FailureKind, InputMode, Profile, Suite, Summary};
 
 use super::{REPORT_VERSION, SuiteReport};
 
@@ -14,8 +14,15 @@ pub(super) struct Baseline {
     report_version: u32,
     #[serde(default)]
     profile: Profile,
+    // An SQL-only build must also recognize a saved Arrow baseline.
+    #[serde(default = "default_inputs")]
+    input_mode: String,
     suites: Vec<SavedSuite>,
     summary: Summary,
+}
+
+fn default_inputs() -> String {
+    InputMode::Sql.to_string()
 }
 
 // Baselines only need the identity and the original pass/fail decisions.
@@ -29,7 +36,11 @@ struct SavedSuite {
 }
 
 impl Baseline {
-    pub(super) fn load(path: &Path, profile: Profile) -> Result<Self, String> {
+    pub(super) fn load(
+        path: &Path,
+        profile: Profile,
+        input_mode: InputMode,
+    ) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let saved: Self =
             serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -37,6 +48,12 @@ impl Baseline {
             return Err(format!(
                 "unsupported report version {}",
                 saved.report_version
+            ));
+        }
+        if saved.input_mode != input_mode.to_string() {
+            return Err(format!(
+                "baseline uses {} inputs, requested {input_mode}",
+                saved.input_mode
             ));
         }
         if saved.profile != profile {

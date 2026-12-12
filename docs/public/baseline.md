@@ -51,11 +51,12 @@ spark-sql-conformance run --profile data --baseline baseline.json \
   --format json -- ./my-engine > current.json
 ```
 
-Use the same profile, suite, case and ANSI selection. Each suite's SHA-256
-hash covers the selected SQL, expected answers, inputs, Spark version
-and session time zone. The CLI rejects a different selection or changed
-reference data with exit code 2. Reports saved before profiles existed
-are valid only for `full`.
+Keep separate baselines for SQL and Arrow inputs. Use the same profile,
+suite, case and ANSI selection. Each suite's SHA-256 hash covers the
+selected SQL, expected answers, inputs, Spark version and session time
+zone. For Arrow runs it also covers the selected IPC streams. The CLI
+rejects a mismatch with exit code 2. Older reports without `input_mode`
+use SQL. A missing `profile` means `full`.
 
 ## Interpret the comparison
 

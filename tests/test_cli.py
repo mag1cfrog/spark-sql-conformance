@@ -1,5 +1,6 @@
 """Test the CLI's stdin, stdout and exit codes with a Python child."""
 
+import base64
 import json
 from pathlib import Path
 import subprocess
@@ -23,7 +24,18 @@ def adapter(mode):
     batch = json.load(sys.stdin)
     # Option-like arguments after the program must reach the child unchanged.
     assert sys.argv[3:] == ["--suite", "child argument"]
+    if mode == "arrow":
+        assert batch["input_mode"] == "arrow" and not batch["tables"]
+        assert set(batch["arrow_inputs"]) == {q["input_id"] for q in batch["cases"]}
+        for tables in batch["arrow_inputs"].values():
+            assert [t["name"] for t in tables] == ["active", "customers"]
+            for table in tables:
+                assert set(table) == {"name", "ipc_base64"}
+                assert base64.b64decode(table["ipc_base64"], validate=True).startswith(b"\xff" * 4)
     for q in batch["cases"]:
+        if mode == "arrow":
+            assert set(q) == {"id", "sql", "ansi", "input_id"}
+            continue
         assert set(q) - {"views"} == {"id", "sql", "ansi"}
         if "views" in q:
             assert batch["suite"] == "apache" and q["views"]
@@ -82,12 +94,56 @@ def adapter(mode):
 
 
 class Cli(unittest.TestCase):
-    def run_cli(self, *args, mode="partial"):
+    def run_cli(self, *args, mode="partial", arrow=False):
+        features = ["--features", "arrow"] if arrow else []
         return subprocess.run(
-            ["cargo", "run", "--locked", "--quiet", "--", *args, sys.executable,
+            ["cargo", "run", "--locked", "--quiet", *features, "--", *args, sys.executable,
              str(Path(__file__).resolve()), "--adapter", mode, "--suite", "child argument"],
             cwd=ROOT, text=True, capture_output=True, timeout=180,
         )
+
+    def test_input_modes_are_explicit_and_cannot_share_a_baseline(self):
+        args = ("run", "--suite", "registered", "--case", "empty_rollup", "--format", "json")
+        sql = self.run_cli(*args, "--")
+        self.assertEqual(sql.returncode, 0, sql.stderr)
+        previous = json.loads(sql.stdout)
+        self.assertEqual(previous.pop("input_mode"), "sql")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            check = ("--baseline", str(path), "--")
+            path.write_text(json.dumps(previous), encoding="utf-8")
+            legacy = self.run_cli(*args, "--inputs", "sql", *check, arrow=True)
+            self.assertEqual(legacy.returncode, 0, legacy.stderr)
+            args += ("--inputs", "arrow")
+            mismatch = self.run_cli(*args, *check, arrow=True)
+            self.assertEqual(mismatch.returncode, 2)
+            self.assertIn("baseline uses sql inputs", mismatch.stderr)
+            self.assertNotIn("diagnostics", mismatch.stderr)
+            previous["input_mode"] = "arrow"
+            path.write_text(json.dumps(previous), encoding="utf-8")
+            mismatch = self.run_cli(*args, *check, arrow=True)
+            self.assertEqual(mismatch.returncode, 2)
+            self.assertIn("different Spark version, selection or reference data", mismatch.stderr)
+            self.assertNotIn("diagnostics", mismatch.stderr)
+            current = self.run_cli(*args, "--", mode="arrow", arrow=True)
+            self.assertEqual(current.returncode, 0, current.stderr)
+            self.assertEqual(json.loads(current.stdout)["input_mode"], "arrow")
+            path.write_text(current.stdout, encoding="utf-8")
+            mismatch = self.run_cli(*args[:-2], *check)
+            self.assertEqual(mismatch.returncode, 2)
+            self.assertIn("baseline uses arrow inputs", mismatch.stderr)
+            self.assertNotIn("diagnostics", mismatch.stderr)
+            rerun = self.run_cli(*args, *check, mode="arrow", arrow=True)
+            self.assertEqual(rerun.returncode, 0, rerun.stderr)
+            self.assertEqual(json.loads(rerun.stdout)["comparison"]["regressions"], [])
+
+    def test_arrow_inputs_require_the_feature_and_an_external_adapter(self):
+        missing = self.run_cli("run", "--inputs", "arrow")
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("--features arrow", missing.stderr)
+        reference = self.run_cli("reference", "--inputs", "arrow", arrow=True)
+        self.assertEqual(reference.returncode, 2)
+        self.assertIn("always uses SQL inputs", reference.stderr)
 
     def test_one_result_shape_works_for_all_collections(self):
         for case in ("empty_rollup", "scalar.math.hex/01", "ceil-floor-with-scale-param.sql#1"):
@@ -378,7 +434,7 @@ class Cli(unittest.TestCase):
 
     def test_reject_invalid_options_before_launching_the_child(self):
         for args in [("--suite", "bad"), ("--format", "bad"), ("--case", ""),
-                     ("--ansi", "bad"), ("--profile", "unknown"), ("--unknown",)]:
+                     ("--ansi", "bad"), ("--inputs", "bad"), ("--profile", "unknown"), ("--unknown",)]:
             with self.subTest(args=args):
                 result = self.run_cli("run", *args)
                 self.assertEqual(result.returncode, 2)

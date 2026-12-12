@@ -19,6 +19,7 @@ to the registered suite.
 | `--case ID` | Match an exact case ID from a report. |
 | `--ansi true` or `--ansi false` | Select one recorded setting. Omit it to run all available settings. |
 | `--profile` | Compare [data, schema or full results](profiles.md). |
+| `--inputs` | Use `sql` (default) or [Arrow tables](protocol.md#arrow-inputs) with `run`. `reference` always uses SQL. |
 | `--format` | Write a [text, JSON or HTML report](reports.md). Default is `text`. |
 | `--baseline FILE` | Compare with a [saved JSON report](baseline.md). Only available with `run`. |
 | `--help` | Print usage and exit. |

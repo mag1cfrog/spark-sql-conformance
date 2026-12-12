@@ -63,6 +63,23 @@ failed after planning.
 To reproduce one failure, add `.with_case("empty_rollup").with_ansi(true)`
 before `run_async`. An empty selection returns an error.
 
+## Load input tables from Arrow
+
+By default your engine runs the SQL that defines each view. If that
+step fails, enable the `arrow` feature and add `.with_arrow_inputs()`
+before `run_async`. The crate bundles the rows Spark produced for each
+view, so you can run the original query without starting Spark.
+
+On reset, loop over `case.tables()`. For each `ArrowTable`, call
+`let (schema, batches) = arrow_input!(arrow_ipc, table)?;` with your
+engine's IPC module. If the engine reads IPC streams directly, pass it
+`table.ipc()`. Keep the schema even for empty tables.
+
+Register `table.name` using the same case rules as your SQL parser.
+For example, a query that reads `testData` might look up `testdata`.
+Return query results as usual. The report marks this run as `arrow`.
+Use the default `sql` mode to include view creation in the test.
+
 ## Run the registered queries
 
 This helper takes a mutable reference to your UTC session. Implement

@@ -31,6 +31,39 @@ views and register the new ones in order. A later view can reference an
 earlier one. The same name can mean different things in different files.
 Following this rule also lets you run a single case in isolation.
 
+## Arrow inputs
+
+If your engine can load Arrow tables but fails on a view's setup SQL,
+build the CLI with `cargo install --locked --features arrow spark-sql-conformance`.
+Run `spark-sql-conformance run --inputs arrow -- ./my-engine`.
+
+The request includes `"input_mode": "arrow"`, an empty `tables` object
+and a map called `arrow_inputs`. Each case keeps its original `sql`.
+Cases that need tables have an `input_id` in place of the view SQL.
+Look up that ID to get the complete list of tables for the case. Each
+table has a `name` and an `ipc_base64` string.
+
+```python
+import base64
+import pyarrow as pa
+
+def input_tables(batch, case):
+    if "input_id" in case:
+        for table in batch["arrow_inputs"][case["input_id"]]:
+            stream = base64.b64decode(table["ipc_base64"], validate=True)
+            yield table["name"], pa.ipc.open_stream(stream).read_all()
+```
+
+Start with a clean session whenever `ansi` or `input_id` changes. Clear
+old tables even when the next case has no ID. Register each name using
+your SQL parser's case rules, then run the query. Return the same
+observations as in SQL mode. A table load failure counts as a
+`runner_error` for every affected case.
+
+Arrow carries physical types. For example, a year-month interval uses
+the months field of `MonthDayNano`. Use SQL inputs to test how the
+engine infers Spark types from view definitions.
+
 ## One result format for all suites
 
 Return the column names, Spark JSON types and rows in execution order.
