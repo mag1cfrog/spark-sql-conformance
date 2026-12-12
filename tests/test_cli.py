@@ -52,21 +52,38 @@ def adapter(mode):
         print(json.dumps(reply).replace('"price_token"', '6.12000000000000001'))
         return
     if mode.startswith("stream_"):
+        import os
+        import signal
+        import time
+
+        if mode == "stream_startup_exit":
+            sys.exit(9)
+        if mode == "stream_startup_hang":
+            time.sleep(15)
         print(json.dumps({"ready": True}), flush=True)
         if mode == "stream_resume":
             print("received", len(batch["cases"]), file=sys.stderr, flush=True)
         for case in batch["cases"]:
+            spawn_helper = mode.startswith("stream_helper_") and case["ansi"] == (mode == "stream_helper_last")
+            if spawn_helper:
+                # A subprocess inherits stdout and keeps the pipe open even
+                # after its parent has exited. Do not let it hold test stderr.
+                subprocess.Popen([sys.executable, "-c", "import time; time.sleep(4)"],
+                                 stderr=subprocess.DEVNULL)
+                if mode == "stream_helper_exit":
+                    sys.exit(9)
+                if mode == "stream_helper_short":
+                    return
             if mode == "stream_short":
                 return
             if mode == "stream_exit":
                 sys.exit(1)
-            if not case["ansi"] and mode == "stream_timeout":
-                import time
+            if not case["ansi"] and mode in ("stream_timeout", "stream_closed"):
+                if mode == "stream_closed":
+                    os.close(sys.stdout.fileno())
                 time.sleep(15)
-            if (not case["ansi"] and mode == "stream_crash") or (
+            if spawn_helper or (not case["ansi"] and mode == "stream_crash") or (
                     mode == "stream_resume" and case["id"] == "empty_rollup"):
-                import os
-                import signal
                 os.kill(os.getpid(), signal.SIGKILL)
             row = {"id": case["id"], "ansi": case["ansi"], "unsupported": "after restart"}
             if mode == "stream_reversed":
@@ -74,6 +91,10 @@ def adapter(mode):
             print(json.dumps(row), flush=True)
         if mode == "stream_extra":
             print(json.dumps(row), flush=True)
+        if mode == "stream_shutdown_exit":
+            sys.exit(9)
+        if mode == "stream_shutdown_hang":
+            time.sleep(15)
         return
     if mode == "crash":
         print("engine stopped", file=sys.stderr)
@@ -531,9 +552,10 @@ class Cli(unittest.TestCase):
                 self.assertNotIn("summary", report)
 
     def test_stream_restarts_only_the_unfinished_suffix(self):
-        modes = {"stream_timeout": "timeout"}
+        modes = {"stream_timeout": "timeout", "stream_closed": "timeout"}
         if sys.platform != "win32":
             modes["stream_crash"] = "engine_error"
+            modes["stream_helper_crash"] = "engine_error"
         for mode, kind in modes.items():
             with self.subTest(mode=mode):
                 r = self.run_cli("run", "--case", "empty_rollup", "--format", "json",
@@ -546,6 +568,38 @@ class Cli(unittest.TestCase):
                 self.assertEqual(report["row_comparison"]["total"], 2)
                 self.assertEqual([(f["ansi"], f["kind"]) for f in report["suites"][0]["failures"]],
                                  [(False, kind), (True, "unsupported")])
+
+    @unittest.skipIf(sys.platform == "win32", "requires Unix process groups")
+    def test_stream_worker_exit_is_independent_of_inherited_stdout(self):
+        for mode in ("stream_helper_exit", "stream_helper_short"):
+            with self.subTest(mode=mode):
+                r = self.run_cli("run", "--case", "empty_rollup", "--format", "json",
+                                 "--stream-timeout-ms", "1000", "--", mode=mode)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                report = json.loads(r.stdout)
+                self.assertNotIn("summary", report)
+                self.assertIn("9" if mode == "stream_helper_exit" else "ended before", report["error"])
+
+        result = self.run_cli("run", "--case", "empty_rollup", "--format", "json",
+                              "--stream-timeout-ms", "1000", "--", mode="stream_helper_last")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        failures = json.loads(result.stdout)["suites"][0]["failures"]
+        self.assertEqual([(f["ansi"], f["kind"]) for f in failures],
+                         [(False, "unsupported"), (True, "engine_error")])
+
+    def test_stream_startup_and_shutdown_failures_have_no_score(self):
+        for mode in ("stream_startup_exit", "stream_shutdown_exit",
+                     "stream_startup_hang", "stream_shutdown_hang"):
+            with self.subTest(mode=mode):
+                r = self.run_cli("run", "--case", "empty_rollup", "--format", "json",
+                                 "--stream-timeout-ms", "1000", "--", mode=mode)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                report = json.loads(r.stdout)
+                self.assertNotIn("summary", report)
+                if mode.endswith("hang"):
+                    self.assertIn("shutdown" if "shutdown" in mode else "readiness", report["error"])
+                else:
+                    self.assertIn("9", report["error"])
 
     def test_stream_protocol_errors_never_produce_partial_scores(self):
         for mode in ("stream_short", "stream_reversed", "stream_extra", "stream_exit", "partial"):
