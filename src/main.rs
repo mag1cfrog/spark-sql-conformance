@@ -1,19 +1,23 @@
 //! Run an external SQL engine with one JSON batch on stdin and one on stdout.
 //! Only the checker reads the reference results. See adapters/run_pyspark.py.
 
+mod baseline;
+
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
-use serde::Serialize;
+use baseline::Baseline;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use spark_sql_conformance::{
-    Case, Expectation, Observation, Report, Suite, Summary, apache_queries, documented_examples,
-    registered_queries,
+    Case, Expectation, FailureKind, Observation, Report, Suite, Summary, apache_queries,
+    documented_examples, registered_queries,
 };
 
 fn request<T>(suite: &Suite<T>, name: &str) -> Value {
@@ -45,9 +49,9 @@ fn suite_sha256<T: Serialize>(suite: &Suite<T>) -> serde_json::Result<String> {
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct SuiteReport {
-    name: &'static str,
+    name: String,
     spark_version: String,
     suite_sha256: String,
     #[serde(flatten)]
@@ -108,6 +112,7 @@ fn run<E: Expectation + Serialize>(
     name: &'static str,
     mut suite: Suite<E>,
     filter: &Filter,
+    baseline: Option<&Baseline>,
 ) -> Result<Option<SuiteReport>, Box<dyn Error>>
 where
     E::Output: DeserializeOwned,
@@ -117,6 +122,9 @@ where
         return Ok(None);
     }
     let suite_sha256 = suite_sha256(&suite)?;
+    if let Some(previous) = baseline {
+        previous.check(name, &suite, &suite_sha256)?;
+    }
     let input = serde_json::to_vec(&request(&suite, name))?;
     let mut command = executor.command(&suite.spark_version);
     let start = SystemTime::now();
@@ -138,7 +146,7 @@ where
     let observations: Vec<Observation<E::Output>> = serde_json::from_slice(&output.stdout)?;
     let report = suite.check_batch(&observations, start, end)?;
     Ok(Some(SuiteReport {
-        name,
+        name: name.into(),
         spark_version: suite.spark_version,
         suite_sha256,
         report,
@@ -152,6 +160,7 @@ const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
   --suite registered|documented|apache|all    Both commands default to all
   --case ID                                    Exact case ID
   --ansi true|false                            Select one ANSI setting
+  --baseline FILE                              Compare run with a saved JSON report
   --format text|json                           Default is text
 
 The reference command runs the bundled PySpark adapter with uv and Java.
@@ -169,6 +178,7 @@ fn main() -> ExitCode {
     let run_all = reference || args.next_if(|a| a == "run").is_some();
     let mut selection = OsString::from(if run_all { "all" } else { "registered" });
     let mut filter = Filter::default();
+    let mut baseline_path = None;
     let mut json = false;
     while let Some(arg) = args.peek() {
         if arg == "--" {
@@ -177,6 +187,17 @@ fn main() -> ExitCode {
         } else if arg == "--suite" {
             args.next();
             selection = args.next().unwrap_or_default();
+        } else if arg == "--baseline" {
+            if reference {
+                return usage_error(
+                    "reference requires every case to pass and does not accept --baseline",
+                );
+            }
+            args.next();
+            let Some(path) = args.next() else {
+                return usage_error("expected --baseline FILE");
+            };
+            baseline_path = Some(PathBuf::from(path));
         } else if arg == "--case" {
             args.next();
             let Some(id) = args
@@ -232,9 +253,13 @@ fn main() -> ExitCode {
         }
     };
 
+    let baseline = match baseline_path.as_deref().map(Baseline::load).transpose() {
+        Ok(baseline) => baseline,
+        Err(error) => return run_error(&format!("invalid baseline: {error}"), json),
+    };
     let mut reports = Vec::new();
     for &name in names {
-        match run_suite(&executor, name, &filter) {
+        match run_suite(&executor, name, &filter, baseline.as_ref()) {
             Ok(Some(report)) => reports.push(report),
             Ok(None) => continue,
             Err(error) => return run_error(&format!("{name}: {error}"), json),
@@ -244,15 +269,27 @@ fn main() -> ExitCode {
         return run_error("no cases matched the selection", json);
     }
     let summary = Summary::from_reports(reports.iter().map(|s| &s.report));
+    let comparison = match baseline.as_ref().map(|b| b.compare(&reports)).transpose() {
+        Ok(diff) => diff,
+        Err(error) => return run_error(&error, json),
+    };
     if json {
-        println!(
-            "{}",
-            json!({"report_version":REPORT_VERSION, "summary":summary, "suites":reports})
-        );
+        let mut output =
+            json!({"report_version":REPORT_VERSION, "summary":summary, "suites":reports});
+        if let Some(diff) = &comparison {
+            output["comparison"] = json!(diff);
+        }
+        println!("{output}");
     } else {
+        let changed = comparison.as_ref().map(|diff| diff.changed_cases());
         for suite in &reports {
             for failure in suite.report.failures() {
-                eprintln!("{}: {failure}", suite.name);
+                let key = (suite.name.as_str(), failure.id.as_str(), failure.ansi);
+                if failure.kind == FailureKind::RunnerError
+                    || changed.as_ref().is_none_or(|keys| keys.contains(&key))
+                {
+                    eprintln!("{}: {failure}", suite.name);
+                }
             }
             println!(
                 "{}: {}/{} passed against Spark {}",
@@ -278,8 +315,16 @@ fn main() -> ExitCode {
                 summary.runner_error
             );
         }
+        if let Some(diff) = &comparison {
+            diff.print();
+        }
     }
-    if summary.total == summary.passed {
+    if comparison
+        .as_ref()
+        .map_or(summary.total == summary.passed, |diff| {
+            diff.passes(&summary)
+        })
+    {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -306,11 +351,12 @@ fn run_suite(
     executor: &Executor,
     name: &'static str,
     filter: &Filter,
+    baseline: Option<&Baseline>,
 ) -> Result<Option<SuiteReport>, Box<dyn Error>> {
     match name {
-        "registered" => run(executor, name, registered_queries()?, filter),
-        "documented" => run(executor, name, documented_examples()?, filter),
-        "apache" => run(executor, name, apache_queries()?, filter),
+        "registered" => run(executor, name, registered_queries()?, filter, baseline),
+        "documented" => run(executor, name, documented_examples()?, filter, baseline),
+        "apache" => run(executor, name, apache_queries()?, filter, baseline),
         _ => Err("unknown suite".into()),
     }
 }

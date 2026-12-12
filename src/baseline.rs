@@ -1,0 +1,171 @@
+//! Compare only runs over identical Spark inputs and expectations.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use spark_sql_conformance::{FailureKind, Suite, Summary};
+
+use super::{REPORT_VERSION, SuiteReport};
+
+#[derive(Deserialize)]
+pub(super) struct Baseline {
+    report_version: u32,
+    suites: Vec<SuiteReport>,
+    summary: Summary,
+}
+
+impl Baseline {
+    pub(super) fn load(path: &Path) -> Result<Self, String> {
+        let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let saved: Self =
+            serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+        if saved.report_version != REPORT_VERSION {
+            return Err(format!(
+                "unsupported report version {}",
+                saved.report_version
+            ));
+        }
+        let mut names = BTreeSet::new();
+        let mut total = 0usize;
+        for s in &saved.suites {
+            if !names.insert(&s.name) {
+                return Err(format!("duplicate suite {}", s.name));
+            }
+            total = total.checked_add(s.report.total()).ok_or("invalid total")?;
+        }
+        if total == 0
+            || !saved
+                .summary
+                .matches_reports(saved.suites.iter().map(|s| &s.report))
+        {
+            return Err("summary does not match suites".into());
+        }
+        Ok(saved)
+    }
+
+    pub(super) fn check<T>(
+        &self,
+        name: &str,
+        suite: &Suite<T>,
+        digest: &str,
+    ) -> Result<(), String> {
+        let saved = self
+            .suites
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| format!("baseline is missing suite {name}"))?;
+        if saved.spark_version != suite.spark_version
+            || saved.suite_sha256 != digest
+            || saved.report.total() != suite.cases.len()
+        {
+            return Err(
+                "baseline covers a different Spark version, selection or reference data".into(),
+            );
+        }
+        let keys: BTreeSet<_> = suite
+            .cases
+            .iter()
+            .map(|c| (c.id.as_str(), c.ansi))
+            .collect();
+        for f in saved.report.failures() {
+            if !keys.contains(&(f.id.as_str(), f.ansi)) {
+                return Err(format!("unknown baseline case {} ANSI={}", f.id, f.ansi));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn compare(&self, reports: &[SuiteReport]) -> Result<Comparison, String> {
+        if reports.len() != self.suites.len() {
+            return Err("baseline covers a different set of suites".into());
+        }
+        let mut diff = Comparison::default();
+        for current in reports {
+            let previous = self
+                .suites
+                .iter()
+                .find(|s| s.name == current.name)
+                .ok_or("missing baseline suite")?;
+            let mut prior: BTreeMap<_, _> = previous
+                .report
+                .failures()
+                .iter()
+                .map(|f| ((f.id.as_str(), f.ansi), f.kind))
+                .collect();
+            for f in current.report.failures() {
+                let before = prior.remove(&(f.id.as_str(), f.ansi));
+                let list = match before {
+                    None => &mut diff.regressions,
+                    Some(kind) if kind != f.kind => &mut diff.changed_failures,
+                    _ => {
+                        diff.unchanged_failures += 1;
+                        continue;
+                    }
+                };
+                list.push(Change {
+                    suite: current.name.clone(),
+                    id: f.id.clone(),
+                    ansi: f.ansi,
+                    before,
+                    after: Some(f.kind),
+                });
+            }
+            for ((id, ansi), kind) in prior {
+                diff.fixes.push(Change {
+                    suite: current.name.clone(),
+                    id: id.into(),
+                    ansi,
+                    before: Some(kind),
+                    after: None,
+                });
+            }
+        }
+        Ok(diff)
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Comparison {
+    regressions: Vec<Change>,
+    changed_failures: Vec<Change>,
+    fixes: Vec<Change>,
+    unchanged_failures: usize,
+}
+
+#[derive(Serialize)]
+struct Change {
+    suite: String,
+    id: String,
+    ansi: bool,
+    before: Option<FailureKind>,
+    after: Option<FailureKind>,
+}
+
+impl Comparison {
+    pub(super) fn passes(&self, summary: &Summary) -> bool {
+        self.regressions.is_empty() && self.changed_failures.is_empty() && summary.runner_error == 0
+    }
+
+    pub(super) fn changed_cases(&self) -> BTreeSet<(&str, &str, bool)> {
+        self.regressions
+            .iter()
+            .chain(&self.changed_failures)
+            .map(|change| (change.suite.as_str(), change.id.as_str(), change.ansi))
+            .collect()
+    }
+
+    pub(super) fn print(&self) {
+        println!(
+            "Regressions: {}  Changed failures: {}  Fixes: {}  Unchanged failures: {}",
+            self.regressions.len(),
+            self.changed_failures.len(),
+            self.fixes.len(),
+            self.unchanged_failures
+        );
+        for c in &self.fixes {
+            println!("Fixed {}: {} ANSI={}", c.suite, c.id, c.ansi);
+        }
+    }
+}

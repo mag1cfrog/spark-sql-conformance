@@ -168,7 +168,7 @@ These are examples of individual observations across the suites.
 
 `--format json` writes one object to stdout with `report_version`, a
 combined `summary` and a `suites` array. Each suite includes its name, Spark
-version, summary and failures in query order. Each failure records `id`,
+version, `suite_sha256`, summary and failures in query order. Each failure records `id`,
 `ansi`, `kind` and `reason`.
 
 `compatibility_percent` is 100 times the number of passes divided by the
@@ -176,6 +176,8 @@ number of executions. Each failed case counts once as `value_mismatch`,
 `type_mismatch`, `error_mismatch`, `unsupported` or `runner_error`. A missing
 reply counts as a runner error. A matching SQL error and any required
 types count as a pass.
+
+The default exit codes apply to both `run` and `reference`.
 
 | Exit code | Meaning |
 | ---: | --- |
@@ -186,6 +188,29 @@ types count as a pass.
 Duplicate or unexpected replies and invalid time windows invalidate the
 batch. In JSON mode, execution failures produce an `error` field instead
 of a partial score. Usage errors go to stderr.
+
+## Check for regressions in CI
+
+Save a reviewed JSON report from your engine as `baseline.json`. Use the
+same suite, case and ANSI selection for both runs. A baseline includes the
+SHA-256 hash of the selected SQL, expected answers, inputs, Spark version
+and session time zone. The CLI rejects a different selection or changed
+reference data with exit code 2.
+
+```sh
+spark-sql-conformance run --baseline baseline.json --format json -- ./my-engine > current.json
+```
+
+With `--baseline`, `run` still reports the full compatibility score.
+The additional `comparison` object lists `regressions` (pass to failure),
+`fixes` (failure to pass) and `changed_failures` (different failure kind).
+It also counts `unchanged_failures`. A change to the reason text alone
+does not change the verdict.
+
+The command exits with code 1 for any regression, changed failure kind or
+current runner error. It exits with code 0 if all remaining failures match
+the baseline. Text output omits repeated known failures. The `reference`
+command always requires a full pass.
 
 ## Export SQLLogicTest
 
