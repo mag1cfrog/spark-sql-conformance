@@ -74,6 +74,10 @@ jobs:
               - 'src/**'
               - 'fixtures/**'
               - 'adapters/**'
+              - 'leaderboard/board.py'
+              - 'leaderboard/snapshot.py'
+              - 'leaderboard/spark_versions.py'
+              - 'leaderboard/references/**'
               - 'examples/verify_reference.rs'
               - 'tests/**'
               - 'Cargo.*'
@@ -92,7 +96,7 @@ jobs:
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
 
   reference:
-    name: Spark ${{ matrix.spark }} reference
+    name: ${{ matrix.spark == matrix.runtime && format('Spark {0} reference', matrix.spark) || format('Spark {0} against {1}', matrix.runtime, matrix.spark) }}
     needs: changes
     if: needs.changes.outputs.spark == 'true'
     runs-on: ubuntu-latest
@@ -101,8 +105,10 @@ jobs:
       fail-fast: false
       matrix:
         spark: ${{ fromJSON(needs.changes.outputs.versions) }}
+        runtime: ${{ fromJSON(needs.changes.outputs.versions) }}
     env:
       SPARK_VERSION: ${{ matrix.spark }}
+      SPARK_RUNTIME: ${{ matrix.runtime }}
       TZ: UTC
       SPARK_LOCAL_IP: 127.0.0.1
       UV_PYTHON: '3.12'
@@ -122,10 +128,15 @@ jobs:
         if: strategy.job-index == 0
         run: uv run --no-project --python 3.12 --with pyarrow==26.0.1 python -B tests/test_python_helper.py
       - name: Check Spark sources, golden answers, Arrow inputs and all suites with PySpark
+        if: matrix.spark == matrix.runtime
         run: python3 -B fixtures/reference.py verify "$SPARK_VERSION"
 
+      - name: Check Spark results against the other release's SQL reference
+        if: matrix.spark != matrix.runtime
+        run: python3 -B leaderboard/spark_versions.py --check --reference "$SPARK_VERSION" --runtime "$SPARK_RUNTIME"
+
       - name: Cross-check the Apache suite from Java
-        if: needs.changes.outputs.java == 'true'
+        if: matrix.spark == matrix.runtime && needs.changes.outputs.java == 'true'
         run: |
           SPARK_HOME=$(uv run --no-project --with "pyspark==$SPARK_VERSION" python -c \
             'import pathlib, pyspark; print(pathlib.Path(pyspark.__file__).parent)')

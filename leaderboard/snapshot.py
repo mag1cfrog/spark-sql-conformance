@@ -39,7 +39,7 @@ def case_list(reference):
 
 
 def read_report(path, mode, reference, cases):
-    status, _ = score_report(path, mode, reference, cases)
+    status, _, _ = score_report(path, mode, reference, cases)
     return status
 
 
@@ -75,19 +75,55 @@ def score_report(path, mode, reference, cases):
                     raise ValueError(f"Invalid column name difference at {key}")
                 code = "N"
                 renamed += 1
-            by_case[name, *key] = c["sql"], code
+            by_case[name, *key] = c["sql"], code, c.get("actual")
         if renamed != suite["row_comparison"]["column_names_only"]:
             raise ValueError(f"Inconsistent column name counts for {name} in {path}")
     result = []
-    for name, ident, ansi, _, sql, _ in cases:
-        query, code = by_case[name, ident, ansi]
+    actual = {}
+    for index, (name, ident, ansi, _, sql, _) in enumerate(cases):
+        query, code, answer = by_case[name, ident, ansi]
         if query != sql:
             raise ValueError(f"SQL differs at {ident}")
         result.append(code)
+        if code != "P":
+            actual[str(index)] = answer
     status = "".join(result)
     if status.count("P") != counts["passed"] or status.count("N") != counts["data"] - counts["schema"]:
         raise ValueError(f"Inconsistent case counts in {path}")
-    return status, counts
+    return status, counts, actual
+
+
+def spark_path(reference, runtime):
+    return reference.directory / "spark" / f"{runtime}.json"
+
+
+def spark_result(reference, runtime, cases, status, actual):
+    # Positional outcomes must stay bound to this exact reference and case order.
+    if (not isinstance(status, str) or len(status) != len(cases) or set(status) - set("PNVTEUIX")
+            or any(c[3] and code == "N" for c, code in zip(cases, status))):
+        raise ValueError(f"Invalid Spark {runtime} outcomes against {reference.version}")
+    failed = {str(i) for i, code in enumerate(status) if code != "P"}
+    if (not isinstance(actual, dict) or actual.keys() != failed
+            or not all(isinstance(s, str) and s.strip() for s in actual.values())):
+        raise ValueError(f"Missing or unexpected Spark {runtime} answers against {reference.version}")
+    return dict(reference=reference.version, runtime=runtime,
+                suites={s["name"]: s["suite_sha256"] for s in reference.sql["suites"]},
+                status=status, actual=actual)
+
+
+def spark_runs(reference, cases):
+    others = set(board.VERSIONS) - {reference.version}
+    if {p.stem for p in (reference.directory / "spark").glob("*.json")} != others:
+        raise ValueError(f"Wrong set of Spark comparisons for {reference.version}. Run spark_versions.py --update")
+    for runtime in board.VERSIONS:
+        if runtime == reference.version:
+            continue
+        record = board.load(spark_path(reference, runtime))
+        status, actual = record["status"], record["actual"]
+        if record != spark_result(reference, runtime, cases, status, actual):
+            raise ValueError(f"Stale comparison of Spark {runtime} against {reference.version}")
+        yield dict(id=f"spark-{runtime}", name="Apache Spark", version=runtime,
+                   role="version", mode="sql", status=status, actual=actual)
 
 
 def validate(snapshot, reference, cases):
@@ -151,6 +187,7 @@ def page(reports=None, captured=None):
                      version=version if item["role"] == "reference" else item["version"],
                      role=item["role"], mode=m, status=snapshot["runs"][f"{item['id']}-{m}"])
                 for item in ROSTER for m in item["modes"]]
+        runs.extend(spark_runs(reference, cases))
         versions[version] = dict(date=snapshot["date"], runs=runs,
                                  cases=[pool.setdefault(c, len(pool)) for c in cases])
     # Only replace the pinned results after every version has passed validation.

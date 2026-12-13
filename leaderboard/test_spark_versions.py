@@ -1,7 +1,10 @@
 """Check Spark version selection and report handling without starting a JVM."""
 
+import contextlib
+import io
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -26,7 +29,7 @@ class SparkVersions(unittest.TestCase):
         self.assertEqual(board.VERSIONS, bundled)
 
     def setUp(self):
-        self.ref = SimpleNamespace(version="4.2.0", fixtures={})
+        self.ref = SimpleNamespace(version="4.2.0", fixtures={}, sql={"suites": []})
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.output = Path(tmp.name)
@@ -39,12 +42,14 @@ class SparkVersions(unittest.TestCase):
             options["stdout"].write(b"replacement")
             return subprocess.CompletedProcess(command, exit_code)
 
+        actual = {str(i): "answer" for i, code in enumerate(status) if code != "P"}
         with patch.object(versions.subprocess, "run", run), \
-                patch.object(versions.snapshot, "score_report", return_value=(status, {})):
+                patch.object(versions.snapshot, "case_list", return_value=[("s", "q", 0, 0)] * len(status)), \
+                patch.object(versions.snapshot, "score_report", return_value=(status, {}, actual)):
             return versions.run_pair(self.ref, "4.3.0", self.output)
 
     def test_mismatches_count_but_broken_runs_do_not_replace_a_report(self):
-        self.assertEqual(self.run_pair(1, "PXET")[0], "PXET")
+        self.assertEqual(self.run_pair(1, "PXET")[0]["status"], "PXET")
         path = self.output / "4.2.0" / "4.3.0" / "report.html"
         self.assertEqual(path.read_bytes(), b"replacement")
         path.write_bytes(b"previous")
@@ -64,3 +69,36 @@ class SparkVersions(unittest.TestCase):
             with patch.object(versions.subprocess, "run", run), self.assertRaisesRegex(ValueError, "report"):
                 versions.run_pair(self.ref, "4.3.0", self.output)
         self.assertFalse(list(self.output.rglob("report.html")))
+
+    def test_check_compares_individual_answers_without_writing(self):
+        self.ref.directory = self.output
+        counts = dict(data=1, schema=1, rows=2, passed=1, total=2)
+        record = dict(status="PV", actual={"1": "old answer"})
+        path = versions.snapshot.spark_path(self.ref, "4.3.0")
+
+        def invoke(flag):
+            args = ["spark_versions.py", flag, "--reference", "4.2.0", "--runtime", "4.3.0"]
+            with patch.object(sys, "argv", args), patch.object(board, "Reference", return_value=self.ref), \
+                    patch.object(versions, "run_pair", return_value=(record, counts)), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                versions.main()
+
+        with self.assertRaises(SystemExit):
+            invoke("--check")
+        self.assertFalse(path.exists())
+        invoke("--update")
+        invoke("--check")
+        record["actual"]["1"] = "another wrong answer"
+        with self.assertRaises(SystemExit):
+            invoke("--check")
+        self.assertEqual(board.load(path)["actual"]["1"], "old answer")
+
+    def test_failed_second_pair_preserves_previous_snapshots(self):
+        counts = dict(data=1, schema=1, rows=2, passed=1, total=2)
+        results = [({"status": "PV"}, counts), ValueError("broken second run")]
+        with patch.object(sys, "argv", ["spark_versions.py", "--update"]), \
+                patch.object(versions, "run_pair", side_effect=results), \
+                patch.object(Path, "write_text") as write, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "broken second run"):
+                versions.main()
+        write.assert_not_called()

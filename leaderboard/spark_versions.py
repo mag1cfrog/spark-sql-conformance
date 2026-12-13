@@ -6,6 +6,7 @@
 
 import argparse
 from itertools import permutations
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -44,11 +45,13 @@ def run_pair(reference, runtime, output):
         # Exit 1 is an ordinary mismatch. Validate the complete report either way.
         if result.returncode not in (0, 1):
             result.check_returncode()
-        status, counts = snapshot.score_report(report, "sql", reference, snapshot.case_list(reference))
+        cases = snapshot.case_list(reference)
+        status, counts, actual = snapshot.score_report(report, "sql", reference, cases)
         if "R" in status or "W" in status:
             raise ValueError(f"Runner error or timeout comparing Spark {runtime} with {version}")
+        record = snapshot.spark_result(reference, runtime, cases, status, actual)
         report.replace(folder / report.name)
-    return status, counts
+    return record, counts
 
 
 def main():
@@ -57,17 +60,30 @@ def main():
     cli.add_argument("--runtime", choices=board.VERSIONS, help="Select the Spark engine under test")
     cli.add_argument("--out", type=Path, default=ROOT / "target" / "spark-versions",
                      help="Write REF/RUNTIME/report.html under this directory")
+    action = cli.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true", help="Fail if a result differs from the leaderboard")
+    action.add_argument("--update", action="store_true", help="Refresh leaderboard results after all runs succeed")
     args = cli.parse_args()
     selected = pairs(board.VERSIONS, args.reference, args.runtime)
     if not selected:
         cli.error("Choose distinct Spark releases. Use the reference command for a self-check.")
+    updates = {}
     for version, runtime in selected:
         print(f"Spark {runtime} against {version}", flush=True)
-        _, counts = run_pair(board.Reference(version), runtime, args.out)
+        reference = board.Reference(version)
+        result, counts = run_pair(reference, runtime, args.out)
         print(f"Data {counts['data'] / counts['rows']:.2%}  "
               f"Schema {counts['schema'] / counts['rows']:.2%}  "
               f"Full {counts['passed'] / counts['total']:.2%}  "
               f"{args.out / version / runtime / 'report.html'}", flush=True)
+        path = snapshot.spark_path(reference, runtime)
+        if args.check and (not path.exists() or board.load(path) != result):
+            cli.error(f"Spark {runtime} against {version} differs from {path}. Review the report before --update.")
+        if args.update:
+            updates[path] = result
+    for path, result in updates.items():
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

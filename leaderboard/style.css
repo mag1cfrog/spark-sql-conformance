@@ -33,6 +33,22 @@ h2{font-size:32px}
 #export{font-size:13px;border-radius:7px;background:var(--ink);color:white;padding:10px 15px;gap:8px;font-weight:550}
 #export:hover{background:var(--blue)}
 .tools{gap:12px;margin-top:28px;flex-wrap:wrap}
+#spark-comparisons:not(:empty){margin-top:22px;border-bottom:1px solid var(--rule)}
+.spark-run{display:grid;grid-template-columns:1.45fr repeat(3,1fr) auto;align-items:center;gap:10px;padding:14px 0;border-top:1px solid var(--rule)}
+.spark-run strong{font-size:17px;letter-spacing:-.03em}
+.spark-run button{text-align:left}
+.spark-run span,.spark-run small{display:block;font-size:12px;color:var(--secondary)}
+.spark-run b{font-size:21px;font-weight:620;letter-spacing:-.025em}
+.spark-run i{display:inline-block;width:8px;height:8px;margin-right:5px;border-radius:2px}
+.spark-run .inspect{color:var(--blue);font-size:13px;font-weight:580;white-space:nowrap}
+.spark-run .inspect:hover{text-decoration:underline}
+@media(max-width:710px){
+    .spark-run{grid-template-columns:repeat(3,1fr);gap:9px 3px}
+    .spark-run div{grid-column:1/3}
+    .spark-run .inspect{grid-column:3;grid-row:1;justify-self:end;font-size:12px}
+    .spark-run strong{font-size:15px}.spark-run b{font-size:18px}
+    .spark-run small{font-size:11px}
+}
 .tabs,.scope,.find,.versus select,.pages button,form button{border:1px solid #dbdbe4;background:#fff;border-radius:7px;box-shadow:0 1px 2px #19193406;color:#434550}
 .tabs{padding:3px}.tabs button,.key button{font-size:13px;font-weight:510}
 .tabs button{padding:6px 14px;border-radius:5px}

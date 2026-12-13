@@ -88,3 +88,23 @@ does not establish that the answers reproduce.
 Review the differences before bundling a candidate. These commands leave
 the library's default release, the checked-in data and the leaderboard
 unchanged.
+
+## Compare Spark releases on the leaderboard
+
+After bundling a release and preparing its leaderboard references, run
+the other Spark versions against its SQL. For example, to see how Spark
+4.2 handles queries from Spark 4.3, run
+
+```sh
+python3 leaderboard/spark_versions.py --reference 4.3.0 --runtime 4.2.0
+```
+
+Open the printed HTML report to inspect the differences. Omit both
+version flags to run every pair in both directions. Spark releases appear
+as unranked comparisons under **SQL inputs**.
+
+Run `python3 leaderboard/spark_versions.py --update` to rerun the pairs
+and save their results. Review the changes under `leaderboard/references/`
+before committing. CI uses `--check` to compare each outcome and each
+mismatched answer with the saved results. The same-version jobs still
+require every case to pass.

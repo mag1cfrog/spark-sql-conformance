@@ -36,9 +36,35 @@ class Snapshot(unittest.TestCase):
                 answer = json.loads(case[5])
                 self.assertEqual("error" in answer.get("expected", answer), bool(case[3]))
             results = board.load(reference.directory / "snapshot.json")
-            self.assertEqual({f"{r['id']}-{r['mode']}": r["status"] for r in data["runs"]},
+            self.assertEqual({f"{r['id']}-{r['mode']}": r["status"] for r in data["runs"] if "actual" not in r},
                              results["runs"])
             self.assertEqual([r["version"] for r in data["runs"] if r["role"] == "reference"], [version])
+            cross = [r for r in data["runs"] if "actual" in r]
+            self.assertCountEqual([r["version"] for r in cross], set(board.VERSIONS) - {version})
+            for run in cross:
+                self.assertEqual((run["mode"], run["role"]), ("sql", "version"))
+                record = board.load(snapshot.spark_path(reference, run["version"]))
+                self.assertEqual(run["status"], record["status"])
+                self.assertEqual(run["actual"], record["actual"])
+
+    def test_spark_comparisons_reject_stale_or_incomplete_records(self):
+        runtime = next(v for v in board.VERSIONS if v != self.ref.version)
+        original = board.load(snapshot.spark_path(self.ref, runtime))
+        for edit in [
+            lambda d: d.update(reference=runtime),
+            lambda d: d.update(runtime=self.ref.version),
+            lambda d: d["suites"].pop("apache"),
+            lambda d: d.update(status=d["status"][:-1]),
+            lambda d: d.update(status="R" + d["status"][1:]),
+            lambda d: d["actual"].pop(next(iter(d["actual"]))),
+            lambda d: d["actual"].update({"-1": "extra"}),
+        ]:
+            data = copy.deepcopy(original)
+            edit(data)
+            with patch.object(board, "load", return_value=data), self.assertRaises(ValueError):
+                list(snapshot.spark_runs(self.ref, self.cases))
+        with patch.object(Path, "glob", return_value=[]), self.assertRaisesRegex(ValueError, "set of Spark"):
+            list(snapshot.spark_runs(self.ref, self.cases))
 
     def test_html_escapes_sql_and_keeps_changed_answers_separate(self):
         original = snapshot.case_list
