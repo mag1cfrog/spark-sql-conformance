@@ -30,7 +30,7 @@ const label = r => {
 const baseline = r => ['control','translation'].includes(r.role);
 const ranked = r => r.role === 'engine' && !r.status.includes('R');
 const notes = {
-    dar: 'Unreleased build. The staging adapter runs the Spark SQL layer over in-memory tables. This score does not describe the published package.',
+    dar: 'The staging adapter runs the Spark SQL planner over in-memory tables. It registers mixed-case names under both their original spelling and a lowercase alias.',
     'dar-release': 'The published delta-arrow-reader-py package uses Session.sql with its bundled DataFusion engine. Both ANSI settings use the same public session defaults. The adapter writes inputs to temporary Delta tables. Unsupported input types count as failures.',
     'spark-rust': 'This alpha build runs SQL through a Python binding and returns Arrow tables.',
     sail: 'Sail runs the queries through Spark Connect.',
@@ -162,6 +162,8 @@ function compare() {
     if ($('right').value === a.id) $('right').value = rows.find(r => r.id !== a.id).id;
     const b = rows.find(r => r.id === $('right').value);
     $('context').textContent = `${mode === 'sql' ? 'SQL' : 'Arrow'} inputs / ${$('suite').selectedOptions[0].text} / ${profiles[profile]}`;
+    const pair = [a.id, b.id];
+    $('dar-paths').hidden = !(pair.includes('dar') && pair.includes('dar-release'));
     buckets = [[],[],[],[]];
     for (const i of ids) {
         const n = (pass(a.status[i], profile) ? 0 : 2) + (pass(b.status[i], profile) ? 0 : 1);

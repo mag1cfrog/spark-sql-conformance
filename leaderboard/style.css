@@ -114,6 +114,7 @@ tr.more p{color:#60636e;max-width:950px}
 .pair-top{margin-bottom:17px}#context,.searchbar{color:var(--secondary);font-size:13px}
 .pair-body{border:1px solid var(--rule);border-radius:10px;padding:24px}
 .versus{gap:14px}.versus select{font-size:14px;font-weight:550;padding:9px 12px;min-width:0}
+#dar-paths{margin-top:12px;color:var(--secondary);font-size:13px}
 #swap{padding:7px}.versus svg{height:20px;width:20px}
 #line{display:flex;gap:2px;height:13px;margin:25px 0 14px;border-radius:3px;overflow:hidden}
 #sets{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
