@@ -42,7 +42,7 @@ const pass = (code, p) => code === 'P' || (p === 'data' && code === 'N');
 const brief = r => ({
     dar: 'DAR staging', 'dar-release': 'DAR release', 'datafusion-spark-56.1': 'DataFusion Spark', datafusion: 'DataFusion',
     spark: 'Spark ' + r.version, 'spark-3.5': 'Spark 3.5'
-})[r.id] || r.name;
+})[r.id] || (r.role === 'version' ? 'Spark ' + r.version : r.name);
 const label = r => {
     if (r.id === 'dar') return 'DAR staging';
     if (r.id === 'dar-release') return 'DAR ' + r.version;
@@ -60,7 +60,6 @@ const notes = {
     duckdb: 'Native DuckDB provides a baseline for the SQLGlot translation.',
     sqlglot: 'SQLGlot translates Spark SQL to DuckDB SQL before execution.',
     spark: 'Apache Spark supplies the expected results.',
-    'spark-3.5': 'Spark 3.5 runs the same queries as the selected reference.'
 };
 function score(run, scope, p) {
     let total = 0, passed = 0;
@@ -93,6 +92,7 @@ function render(left = $('left').value, right = $('right').value) {
     $('subtitle').textContent = `${num(rows[0].scores.full.total)} cases`;
     $('key').innerHTML = Object.keys(profiles).map(p =>
         `<button data-p="${p}" aria-pressed="${profile === p}"><i style="--color:${colors[p]}"></i>${profiles[p]}</button>`).join('');
+    sparkComparisons();
     chart();
     table();
     const choices = rows.map(r => `<option value="${r.id}">${esc(label(r))}</option>`).join('');
@@ -102,6 +102,21 @@ function render(left = $('left').value, right = $('right').value) {
         sel.value = rows.some(r => r.id === wanted) ? wanted : initial;
     }
     compare();
+}
+
+function sparkComparisons() {
+    const list = $('extras').checked ? rows.filter(r => r.actual) : [];
+    $('spark-comparisons').innerHTML = list.map(r => {
+        const metrics = Object.entries(profiles).map(([p, name]) => {
+            const s = r.scores[p];
+            return `<button data-profile="${p}" aria-label="Spark ${r.version} ${name} ${s.percent}, compare SQL">
+                <span><i style="background:${colors[p]}"></i>${name}</span>
+                <b>${s.percent}</b><small>${num(s.passed)} / ${num(s.total)}</small></button>`;
+        }).join('');
+        return `<div class="spark-run" data-runtime="${r.id}">
+            <div><strong>Spark ${r.version}</strong><span>Against Spark ${spark}</span></div>
+            ${metrics}<button class="inspect">Compare SQL ${icon('arrow')}</button></div>`;
+    }).join('');
 }
 
 function chart() {
@@ -130,7 +145,8 @@ function breakdown(r) {
     const errors = ids.filter(i => cases[i][3]);
     const matched = errors.filter(i => r.status[i] === 'P').length;
     const conditions = errors.length ? ` Matched ${num(matched)} of ${num(errors.length)} expected errors.` : '';
-    return `<tr class="more"><td colspan="10"><p>${esc(notes[r.id])} ${profiles[profile]} covers ${num(total)} cases.${conditions}</p>
+    const note = r.role === 'version' ? `Spark ${r.version} ran the Spark ${spark} SQL suite.` : notes[r.id];
+    return `<tr class="more"><td colspan="10"><p>${esc(note)} ${profiles[profile]} covers ${num(total)} cases.${conditions}</p>
         <div class="stats">${stats}</div><button data-compare="${r.id}">Compare queries ${icon('arrow')}</button></td></tr>`;
 }
 function visibleRows() {
@@ -213,9 +229,12 @@ function examples() {
             if (code === 'E' && !error) why = 'Error instead of rows';
             return `<span class="verdict ${ok ? 'good' : 'bad'}"><strong>${esc(brief(r))}</strong> ${why}</span>`;
         }).join('');
+        const observed = [a,b].filter(r => r.actual?.[i]).map(r =>
+            `<details><summary>View Spark ${r.version} result</summary><pre>${esc(r.actual[i])}</pre></details>`
+        ).join('');
         return `<article><button class="copy" data-case="${i}">Copy SQL</button><span>${suites[suite]} / ${esc(id)}</span><span>ANSI ${ansi ? 'on' : 'off'}</span>
             <span>Spark expects ${error ? 'an error' : 'rows'}</span><pre>${esc(sql)}</pre>${status}
-            <details><summary>View Spark ${spark} reference</summary><pre>${esc(details)}</pre></details></article>`;
+            <details><summary>View Spark ${spark} reference</summary><pre>${esc(details)}</pre></details>${observed}</article>`;
     }).join('') || '<div class="empty">No queries match this selection. Try a different outcome or search.</div>';
     $('back').disabled = !page;
     $('more').disabled = start + size >= found.length;
@@ -235,8 +254,11 @@ for (const control of selectors) {
     for (const version of Object.keys(data.versions)) control.add(new Option('Spark ' + version, version));
     control.onchange = () => {
         if (['https:', 'http:'].includes(location.protocol)) history.pushState(null, '', location.href);
+        // When the chosen runtime becomes the reference, compare in reverse.
+        const previous = spark;
         setReference(control.value);
-        render();
+        const keep = id => id === 'spark-' + spark ? 'spark-' + previous : id;
+        render(keep($('left').value), keep($('right').value));
     };
 }
 window.onpopstate = () => {
@@ -268,8 +290,23 @@ $('chart').onclick = e => {
 $('filter').oninput = table;
 $('extras').onchange = () => {
     $('tip').hidden = true;
+    sparkComparisons();
     chart();
     table();
+};
+function inspectSpark(id, selected = profile) {
+    profile = selected;
+    group = 1;
+    page = 0;
+    $('lookup').value = '';
+    render('spark', id);
+    location.hash = 'compare';
+    $('compare').scrollIntoView();
+    $('left').focus({preventScroll:true});
+}
+$('spark-comparisons').onclick = e => {
+    const btn = e.target.closest('button');
+    if (btn) inspectSpark(btn.closest('[data-runtime]').dataset.runtime, btn.dataset.profile);
 };
 $('table').onclick = e => {
     const btn = e.target.closest('button');
@@ -278,6 +315,7 @@ $('table').onclick = e => {
         selectOrder(btn.dataset.order);
         $('table').querySelector('[data-order="' + btn.dataset.order + '"]').focus({preventScroll:true});
     } else if (btn?.dataset.compare) {
+        if (rows.find(r => r.id === btn.dataset.compare).role === 'version') return inspectSpark(btn.dataset.compare);
         if ($('right').value === btn.dataset.compare) $('right').value = $('left').value;
         $('left').value = btn.dataset.compare;
         page = 0;
