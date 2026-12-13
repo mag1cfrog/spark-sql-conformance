@@ -175,7 +175,9 @@ queries without an outer `ORDER BY` and regression cases marked
 - Use `byte`, `short`, `integer` and `long` for top-level integer types.
   Use lowercase booleans and preserve decimal scale. For example, both
   `0E-16` and `0.0000000000000000` represent zero at scale 16. The checker
-  compares finite floats at their declared width without a tolerance.
+  compares finite floats at their declared width. The default is exact.
+  [Floating-point bounds](profiles.md#check-floating-point-differences)
+  change the comparison only. Send the original values in either mode.
 - Encode binary as base64 and dates as `YYYY-MM-DD`. Use UTC for timestamps,
   with a space between date and time and six fractional digits when
   microseconds are nonzero.

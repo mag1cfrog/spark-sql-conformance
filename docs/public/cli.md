@@ -51,6 +51,8 @@ An Apache case ID can refer to different SQL in different releases.
 | `--case ID` | Match an exact case ID from a report. |
 | `--ansi true` or `--ansi false` | Select one recorded setting. Omit it to run all available settings. |
 | `--profile` | Compare [data, schema or full results](profiles.md). |
+| `--float-atol N` | Set the absolute [floating-point tolerance](profiles.md#check-floating-point-differences) for `run`. Default is zero. |
+| `--float-rtol N` | Set a tolerance relative to the absolute Spark value for `run`. Default is zero. |
 | `--inputs` | Use `sql` (default) or [Arrow tables](protocol.md#arrow-inputs) with `run`. `reference` always uses SQL. |
 | `--format` | Write a [text, JSON or HTML report](reports.md). Default is `text`. |
 | `--baseline FILE` | Compare with a [saved JSON report](baseline.md). Only available with `run`. |

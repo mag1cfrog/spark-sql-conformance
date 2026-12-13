@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use spark_sql_conformance::{FailureKind, InputMode, Profile, SparkVersion, Suite, Summary};
+use spark_sql_conformance::{
+    FailureKind, FloatTolerance, InputMode, Profile, SparkVersion, Suite, Summary,
+};
 
 use super::{REPORT_VERSION, SuiteReport};
 
@@ -14,6 +16,8 @@ pub(super) struct Baseline {
     report_version: u32,
     #[serde(default)]
     profile: Profile,
+    #[serde(default)]
+    float_tolerance: FloatTolerance,
     // An SQL-only build must also recognize a saved Arrow baseline.
     #[serde(default = "default_inputs")]
     input_mode: String,
@@ -41,6 +45,7 @@ impl Baseline {
         profile: Profile,
         input_mode: InputMode,
         version: SparkVersion,
+        tolerance: FloatTolerance,
     ) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let saved: Self =
@@ -63,6 +68,12 @@ impl Baseline {
                 saved.profile
             ));
         }
+        if saved.float_tolerance != tolerance {
+            return Err(format!(
+                "baseline uses float tolerance {}, requested {tolerance}",
+                saved.float_tolerance
+            ));
+        }
         let mut names = BTreeSet::new();
         let mut total = 0usize;
         for s in &saved.suites {
@@ -70,6 +81,12 @@ impl Baseline {
                 return Err(format!(
                     "baseline suite {} uses Spark {}, requested {version}",
                     s.name, s.spark_version
+                ));
+            }
+            if s.report.float_tolerance() != tolerance {
+                return Err(format!(
+                    "inconsistent float tolerance in baseline suite {}",
+                    s.name
                 ));
             }
             if s.report.profile() != profile {

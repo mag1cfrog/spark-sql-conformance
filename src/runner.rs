@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Case, Expectation, Profile, Report, Suite, View};
+use crate::{Case, Comparison, Expectation, Profile, Report, Suite, View};
 
 /// The only per-query input exposed to an executor.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -90,10 +90,10 @@ fn query_window(start: SystemTime) -> Option<[u64; 2]> {
 
 impl<E: Expectation> Suite<E> {
     /// Select a comparison profile without modifying the original suite.
-    pub fn with_profile(&self, profile: Profile) -> ProfiledSuite<'_, E> {
+    pub fn with_profile(&self, profile: impl Into<Comparison>) -> ProfiledSuite<'_, E> {
         ProfiledSuite {
             suite: self,
-            profile,
+            comparison: profile.into(),
         }
     }
 
@@ -135,7 +135,7 @@ impl<E: Expectation> Suite<E> {
 /// A view that uses the same selection for callbacks and external batches.
 pub struct ProfiledSuite<'a, E> {
     suite: &'a Suite<E>,
-    profile: Profile,
+    comparison: Comparison,
 }
 
 impl<'a, E: Expectation> ProfiledSuite<'a, E> {
@@ -145,11 +145,11 @@ impl<'a, E: Expectation> ProfiledSuite<'a, E> {
         self.suite
             .cases
             .iter()
-            .filter(|case| self.profile.includes(case))
+            .filter(|case| self.comparison.profile.includes(case))
     }
 
     fn report(&self) -> Report {
-        Report::new(self.profile, self.cases().count())
+        Report::new(self.comparison, self.cases().count())
     }
 
     /// Like [Suite::run], executing only the selected cases.

@@ -585,7 +585,7 @@ fn float_text(n: f64, single: bool) -> String {
     }
 }
 
-fn float_hex(value: f64) -> String {
+pub(crate) fn float_hex(value: f64) -> String {
     if !value.is_finite() {
         return value.to_string().to_ascii_lowercase();
     }

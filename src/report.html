@@ -60,7 +60,7 @@ pre { background: #f1f5f6; padding: 10px; border-radius: 6px; max-height: 360px;
 <script>
 "use strict";
 const el = id => document.getElementById(id);
-const {profile, input_mode, summary, row_comparison: rows, suites, comparison} = JSON.parse(el("report").textContent);
+const {profile, float_tolerance, input_mode, summary, row_comparison: rows, suites, comparison} = JSON.parse(el("report").textContent);
 const fmt = n => n.toLocaleString("en-US");
 function add(parent, tag, text, cls = "") {
     const node = document.createElement(tag);
@@ -76,6 +76,11 @@ function score(label, passed, total) {
 }
 const arrow = input_mode === "arrow";
 el("profile").textContent = "Spark " + suites[0].spark_version + " / " + profile + " profile / " + (arrow ? "Arrow" : "SQL") + " inputs";
+if (float_tolerance) {
+    const {absolute, relative} = float_tolerance;
+    add(el("rules"), "p", "Float tolerance / absolute " + absolute + ", relative " + relative +
+        " / Data matches requiring tolerance / " + fmt(rows.within_tolerance || 0));
+}
 if (arrow) add(el("rules"), "p", "Spark prepared the input tables. The engine ran the original queries.");
 if (profile === "full") score("Full", summary.passed, summary.total);
 if (profile === "schema") score("Schema", rows.schema_passed, rows.total);
@@ -121,6 +126,7 @@ const cases = suites.flatMap(s => {
 });
 const labels = {
     all: "All results", failed: "Failed", passed: "Passed", names: "Column names only",
+    tolerance: "Data matched within tolerance",
     type_mismatch: "Type or schema mismatch", value_mismatch: "Value mismatch",
     error_mismatch: profile === "full" ? "SQL error mismatch" : "Query failed", unsupported: "Unsupported",
     input_error: arrow ? "Arrow input rejected" : "Setup SQL rejected",
@@ -133,6 +139,7 @@ function matches(q, status) {
     if (status === "all") return true;
     if (status === "failed") return !!q.failure;
     if (status === "passed") return !q.failure;
+    if (status === "tolerance") return q.within_tolerance;
     if (status === "names") return q.column_names_only;
     return q.failure?.kind === status;
 }
@@ -149,7 +156,8 @@ function renderCase(q) {
     add(head, "span", label, q.failure ? "tag fail" : "tag");
     add(head, "b", q.id);
     add(head, "small", " / " + q.suite + " / ANSI " + (q.ansi ? "on" : "off") +
-        (q.expected_error ? " / Expected SQL error" : ""));
+        (q.expected_error ? " / Expected SQL error" : "") +
+        (q.within_tolerance ? " / Data matched within tolerance" : ""));
     add(head, "code", q.sql);
     details.ontoggle = () => {
         if (!details.open || details.children.length > 1) return;

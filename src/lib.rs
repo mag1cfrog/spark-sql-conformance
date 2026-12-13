@@ -14,12 +14,13 @@ mod run_report;
 mod runner;
 mod spark_suite;
 mod sql_result;
+mod tolerance;
 mod version;
 mod window;
 
 #[cfg(feature = "arrow")]
 pub use arrow::{ArrowResult, FromArrow, inputs::ArrowTable};
-pub use compare::{Expectation, Profile};
+pub use compare::{Comparison, Expectation, Profile};
 pub use coverage::RowComparison;
 pub use documented::{TypedRows, documented_examples};
 pub use inputs::InputMode;
@@ -30,6 +31,7 @@ pub use spark_suite::{
     ExecutionError, SparkCase, SparkSuite, SqlDiagnostic, leading_sql_condition,
 };
 pub use sql_result::SqlResult;
+pub use tolerance::FloatTolerance;
 pub use version::SparkVersion;
 
 use std::collections::BTreeMap;

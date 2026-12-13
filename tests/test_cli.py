@@ -468,6 +468,62 @@ class Cli(unittest.TestCase):
         self.assertIn("Profile: data", result.stdout)
         self.assertIn("Column names only: 2", result.stdout)
 
+    def test_float_tolerance_changes_scores_and_baseline_identity(self):
+        opts = ("run", "--suite", "apache", "--case", "linear-regression.sql#18", "--format", "json")
+        near = ("--float-rtol", "1e-12")
+        reply = {"result": {"names": ["regr_sxy(y, x)"], "types": ["double"], "rows": [[239.99999999999997]]}}
+
+        def check(*args):
+            return self.run_cli(*opts, *args, "--", mode="failure:" + json.dumps(reply))
+
+        exact = check()
+        self.assertEqual(exact.returncode, 1, exact.stderr)
+        self.assertEqual(json.loads(exact.stdout)["summary"]["value_mismatch"], 1)
+        self.assertNotIn("float_tolerance", exact.stdout)
+        self.assertEqual(exact.stdout, check("--float-atol", "0", "--float-rtol", "-0").stdout)
+        run = check(*near)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        score = json.loads(run.stdout)
+        suite, = score["suites"]
+        self.assertNotEqual(suite["suite_sha256"], json.loads(exact.stdout)["suites"][0]["suite_sha256"])
+        for block in (score, suite):
+            self.assertEqual(block["float_tolerance"], {"absolute": 0, "relative": 1e-12})
+            self.assertEqual(block["row_comparison"]["within_tolerance"], 1)
+        stream = self.run_cli(*opts, *near, "--stream-timeout-ms", "3000", "--",
+                              mode="stream_failure:" + json.dumps(reply))
+        self.assertEqual(stream.returncode, 0, stream.stderr)
+        self.assertEqual(stream.stdout, run.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "reference.json"
+            baseline = ("--baseline", str(path))
+            path.write_text(run.stdout, encoding="utf-8")
+            self.assertEqual(check(*near, *baseline).returncode, 0)
+            for flags in [(), ("--float-rtol", "1e-11"), ("--float-atol", "1e-12")]:
+                mismatch = check(*flags, *baseline)
+                self.assertEqual(mismatch.returncode, 2)
+                self.assertIn("float tolerance", json.loads(mismatch.stdout)["error"])
+                self.assertNotIn("diagnostics", mismatch.stderr)
+            suite.pop("float_tolerance")
+            path.write_text(json.dumps(score), encoding="utf-8")
+            self.assertIn("inconsistent float tolerance", check(*near, *baseline).stdout)
+            score.pop("float_tolerance")
+            path.write_text(json.dumps(score), encoding="utf-8")
+            self.assertEqual(check(*baseline).returncode, 2)
+            path.write_text(exact.stdout, encoding="utf-8")
+            self.assertEqual(check(*near, *baseline).returncode, 2)
+
+    def test_float_bounds_must_be_finite_nonnegative_and_explicit(self):
+        for flag in ["--float-atol", "--float-rtol"]:
+            for invalid in ["-1", "NaN", "inf", "1e500", "no"]:
+                with self.subTest(flag=flag, value=invalid):
+                    result = self.run_cli("run", flag, invalid, "--")
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("float", result.stderr)
+                    self.assertNotIn("diagnostics", result.stderr)
+            ref = self.run_cli("reference", flag, "1e-6")
+            self.assertEqual(ref.returncode, 2)
+            self.assertIn("always compares floats exactly", ref.stderr)
+
     def test_profile_is_part_of_the_baseline_even_for_identical_queries(self):
         path = self.save_baseline("only_false")
         args = ("run", "--case", "empty_rollup", "--format", "json")

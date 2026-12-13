@@ -6,8 +6,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    Expectation, InputMode, Observation, Outcome, Profile, RunReport, SetupFailure, SparkVersion,
-    SqlResult, Suite, SuiteReport, View, window::micros,
+    Comparison, Expectation, FloatTolerance, InputMode, Observation, Outcome, Profile, RunReport,
+    SetupFailure, SparkVersion, SqlResult, Suite, SuiteReport, View, window::micros,
 };
 
 /// One query and the complete ordered list of tables it needs. Only the
@@ -188,7 +188,7 @@ type LoadTables<T> = fn(&str, &str, bool, Vec<View>) -> io::Result<Vec<T>>;
 pub struct SparkSuite<T = View> {
     collection: Option<&'static str>,
     version: SparkVersion,
-    profile: Profile,
+    comparison: Comparison,
     id: Option<String>,
     ansi: Option<bool>,
     mode: InputMode,
@@ -201,7 +201,7 @@ impl Default for SparkSuite {
         Self {
             collection: None,
             version: SparkVersion::default(),
-            profile: Profile::default(),
+            comparison: Comparison::default(),
             id: None,
             ansi: None,
             mode: InputMode::Sql,
@@ -249,7 +249,7 @@ impl SparkSuite {
         SparkSuite {
             collection: self.collection,
             version: self.version,
-            profile: self.profile,
+            comparison: self.comparison,
             id: self.id,
             ansi: self.ansi,
             mode: InputMode::Arrow,
@@ -272,7 +272,14 @@ impl<T> SparkSuite<T> {
     }
 
     pub fn with_profile(mut self, profile: Profile) -> Self {
-        self.profile = profile;
+        self.comparison.profile = profile;
+        self
+    }
+
+    /// Allow bounded rounding differences in scalar FLOAT and DOUBLE columns.
+    /// The default is exact. The tolerance is part of the baseline identity.
+    pub fn with_float_tolerance(mut self, tolerance: FloatTolerance) -> Self {
+        self.comparison.float_tolerance = tolerance;
         self
     }
     pub fn with_case(mut self, id: impl Into<String>) -> Self {
@@ -377,7 +384,7 @@ impl<T> SparkSuite<T> {
         R::Error: Display,
     {
         suite.cases.retain(|case| {
-            self.profile.includes(case)
+            self.comparison.profile.includes(case)
                 && self.ansi.is_none_or(|a| a == case.ansi)
                 && self.id.as_ref().is_none_or(|id| id == &case.id)
         });
@@ -445,7 +452,7 @@ impl<T> SparkSuite<T> {
         let mut report = SuiteReport::check(
             name,
             suite,
-            self.profile,
+            self.comparison,
             self.mode,
             &observations,
             start..=SystemTime::now(),

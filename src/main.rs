@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use spark_sql_conformance::{
-    Case, Expectation, FailureKind, InputMode, Observation, Outcome, Profile, REPORT_VERSION,
-    RunReport, SparkVersion, SqlDiagnostic, SqlResult, Suite, SuiteReport, leading_sql_condition,
+    Case, Expectation, FailureKind, FloatTolerance, InputMode, Observation, Outcome, Profile,
+    REPORT_VERSION, RunReport, SparkVersion, SqlDiagnostic, SqlResult, Suite, SuiteReport,
+    leading_sql_condition,
 };
 
 enum Executor {
@@ -75,6 +76,7 @@ struct Options {
     version: SparkVersion,
     inputs: InputMode,
     profile: Profile,
+    tolerance: FloatTolerance,
     format: Format,
     id: Option<String>,
     ansi: Option<bool>,
@@ -223,8 +225,9 @@ where
     if suite.cases.is_empty() {
         return Ok(None);
     }
+    let comparison = options.profile.with_float_tolerance(options.tolerance);
     if let Some(previous) = baseline {
-        let suite_sha256 = options.inputs.suite_sha256(&suite, options.profile)?;
+        let suite_sha256 = options.inputs.suite_sha256(&suite, comparison)?;
         previous.check(name, &suite, &suite_sha256)?;
     }
     let request = options.inputs.request(&suite, name)?;
@@ -258,7 +261,7 @@ where
     let mut report = check(
         name,
         suite,
-        options.profile,
+        comparison,
         options.inputs,
         &observations,
         window,
@@ -283,6 +286,8 @@ fn usage() -> String {
   --spark-version VERSION                      {versions}. Default {default}.
   --profile data|schema|full                   Default full. Data ignores top-level names.
                                                Data and schema skip expected SQL errors.
+  --float-atol N                               Absolute float tolerance for run. Default 0.
+  --float-rtol N                               Relative to the Spark value. Default 0.
   --inputs sql|arrow                           Default sql. Arrow requires --features arrow.
   --case ID                                    Exact case ID
   --ansi true|false                            Select one ANSI setting
@@ -340,6 +345,28 @@ fn main() -> ExitCode {
                 Some("schema") => Profile::Schema,
                 Some("full") => Profile::Full,
                 _ => return usage_error("expected --profile data, schema or full"),
+            };
+        } else if arg == "--float-atol" || arg == "--float-rtol" {
+            if reference {
+                return usage_error("reference always compares floats exactly");
+            }
+            let absolute = arg == "--float-atol";
+            args.next();
+            let Some(value) = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .and_then(|s| s.parse::<f64>().ok())
+            else {
+                return usage_error("expected a number for --float-atol or --float-rtol");
+            };
+            let tolerance = if absolute {
+                FloatTolerance::new(value, options.tolerance.relative())
+            } else {
+                FloatTolerance::new(options.tolerance.absolute(), value)
+            };
+            options.tolerance = match tolerance {
+                Ok(tolerance) => tolerance,
+                Err(e) => return usage_error(&e.to_string()),
             };
         } else if arg == "--inputs" {
             args.next();
@@ -452,7 +479,15 @@ fn main() -> ExitCode {
     let profile = options.profile;
     let baseline = match baseline_path
         .as_deref()
-        .map(|path| Baseline::load(path, profile, options.inputs, options.version))
+        .map(|path| {
+            Baseline::load(
+                path,
+                profile,
+                options.inputs,
+                options.version,
+                options.tolerance,
+            )
+        })
         .transpose()
     {
         Ok(baseline) => baseline,
