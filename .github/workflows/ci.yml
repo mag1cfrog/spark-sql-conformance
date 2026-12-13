@@ -38,9 +38,14 @@ jobs:
       - run: cargo clippy --locked --all-targets --all-features --no-deps -- -D warnings
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked --all-features
+      - name: Test with downstream serde_json arbitrary precision
+        if: runner.os == 'Linux'
+        run: cargo test --locked --all-features --features serde_json/arbitrary_precision
       - run: python -B -m unittest discover -s fixtures
       - run: python -B -m unittest discover -s tests
       - run: python -B -m unittest discover -s leaderboard
+      - name: Check the standalone DAR adapter lockfile
+        run: python .github/sync-dar-lock.py --check
       - name: Verify the published crate builds on its own
         if: runner.os == 'Linux'
         run: cargo package --locked --all-features

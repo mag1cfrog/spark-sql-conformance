@@ -175,6 +175,30 @@ json.dump([dict(id=q["id"], ansi=q["ansi"], **{kinds[i % 4]: "failed"})
             self.assertIn(f"| 1 | {kind} |", output)
         self.assertIn("| Provisional | runner_error |", output)
 
+    def test_apache_filter_preserves_run_eligibility_and_local_counts(self):
+        report = copy.deepcopy(self.report)
+        suite = next(s for s in report["suites"] if s["name"] == "registered")
+        failure = next(f for f in suite["failures"] if f["kind"] == "unsupported")
+        failure["kind"] = "runner_error"
+        for summary in (suite["summary"], report["summary"]):
+            summary["unsupported"] -= 1
+            summary["runner_error"] += 1
+        with tempfile.TemporaryDirectory() as tmp:
+            command = [sys.executable, str(board.HERE / "board.py"), "--apache"]
+            for mode in ("sql", "arrow"):
+                report["input_mode"] = mode
+                if mode == "arrow":
+                    for block in report["suites"]:
+                        block["suite_sha256"] = self.expected.arrow["fingerprints"][block["name"]]
+                path = Path(tmp) / f"{mode}.json"
+                path.write_text(json.dumps(report))
+                command.extend(["--entry", mode, "1", str(path)])
+            output = subprocess.check_output(command, text=True)
+            for mode in ("sql", "arrow"):
+                self.assertIn(f"| Provisional | {mode} | 1 |", output)
+                row = next(line for line in output.splitlines() if f"| {mode} | 1 |" in line)
+                self.assertTrue(row.endswith("| 0 |"), row)
+
     def test_cli_splits_modes_and_keeps_controls_out_of_the_ranking(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

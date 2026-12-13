@@ -147,7 +147,11 @@ def score(report, reference, apache=False):
         results[name] = check_suite(suites[name], reference, ref, mode)
         total.update(results[name])
     check_counts(report, total)
-    return results["apache"] if apache else total
+    if apache:
+        counts = results["apache"]
+        counts["other_runner_errors"] = total["runner_error"] - counts["runner_error"]
+        return counts
+    return total
 
 
 @dataclass(frozen=True)
@@ -173,7 +177,8 @@ def render(entries, reference, apache=False):
         f"Full covers {reference.counts['total']:,}.",
         "",
         "Ranked by Data within each input mode. Errors and timeouts count as failures. "
-        "Runs with runner errors are provisional and unranked.",
+        "A runner error in any suite makes the run provisional and unranked."
+        + (" The table counts only Apache errors." if apache else ""),
     ]
     for mode, label in (("sql", "SQL inputs"), ("arrow", "Arrow inputs")):
         group = [e for e in entries if e.mode == mode]
@@ -190,7 +195,7 @@ def render(entries, reference, apache=False):
         position = 0
         other = []
         for entry in sorted(group, key=lambda e: (-e.counts["data"], e.engine, e.version)):
-            if entry.counts["runner_error"]:
+            if entry.counts["runner_error"] or entry.counts.get("other_runner_errors"):
                 other.append(row("Provisional", entry))
             elif entry.role != "engine":
                 other.append(row(entry.role.capitalize(), entry))

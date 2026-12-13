@@ -40,11 +40,37 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
       - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5
+        id: release
         with:
           version: '0.3.171'
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+      - name: Sync the standalone DAR adapter lockfile on the release PR
+        if: steps.release.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr).head_branch }}
+        run: |
+          [[ "$BRANCH" == release-plz-* ]]
+          git fetch --no-tags origin "refs/heads/$BRANCH"
+          lock=leaderboard/adapters/dar/Cargo.lock
+          # Read only the two input files. Run the script from main.
+          git show FETCH_HEAD:Cargo.toml > Cargo.toml
+          git show "FETCH_HEAD:$lock" > "$lock"
+          python3 .github/sync-dar-lock.py
+          if git diff --quiet FETCH_HEAD -- "$lock"; then exit 0; fi
+          base64 -w0 "$lock" | gh api graphql -F contents=@- \
+            -f repo="$GITHUB_REPOSITORY" -f branch="$BRANCH" -f head="$(git rev-parse FETCH_HEAD)" \
+            -f path="$lock" -f query='
+              mutation($repo: String!, $branch: String!, $head: GitObjectID!, $path: String!, $contents: Base64String!) {
+                createCommitOnBranch(input: {
+                  branch: {repositoryNameWithOwner: $repo, branchName: $branch}
+                  expectedHeadOid: $head
+                  message: {headline: "chore: sync the DAR adapter lockfile"}
+                  fileChanges: {additions: [{path: $path, contents: $contents}]}
+                }) { commit { oid } }
+              }'
 
   checks:
     if: >-

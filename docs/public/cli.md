@@ -62,15 +62,21 @@ An Apache case ID can refer to different SQL in different releases.
 
 ## Rerun a failure
 
-Use the ID and ANSI setting from the report. Quote Apache IDs to keep
-the statement number attached. If no case matches, the CLI exits with
-code 2 before it starts the executor.
+Match the Spark version first. For example, `time.sql#71` tests a
+12-hour clock in Spark 4.3.0 and an invalid time in Spark 4.2.0.
+Use the same suite, profile, inputs and ANSI setting as the failed run.
 
 ```sh
-spark-sql-conformance reference --case empty_rollup --ansi false
-spark-sql-conformance run --case 'typeCoercion/native/division.sql#2' \
-  -- ./my-engine
+spark-sql-conformance run --spark-version 4.3.0 --suite apache \
+  --profile full --inputs sql --case 'time.sql#71' --ansi true -- ./my-engine
 ```
+
+In a [JSON report](reports.md#read-the-scores), each entry in `suites`
+gives the `spark_version`, suite `name` and failures with their `id` and
+`ansi`. Read `profile` and `input_mode` from the top level. If the report
+includes `float_tolerance`, pass its `absolute` and `relative` values as
+`--float-atol` and `--float-rtol`. If no case matches, the CLI exits
+with code 2 before it starts the executor.
 
 ## Verify a suite with PySpark
 

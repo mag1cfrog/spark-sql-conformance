@@ -16,8 +16,9 @@ suite, ANSI setting and failure kind. Filters change the list on screen
 without changing the scores. The file embeds the queries, input views
 and returned data. Share it only with people who can see those results.
 
-To rerun a case, copy its ID and ANSI setting into the
-[CLI](cli.md#rerun-a-failure).
+To [rerun a failure](cli.md#rerun-a-failure), use the Spark version,
+profile and input mode at the top of the report. Copy the suite, case ID
+and ANSI setting from the query. Keep any floating-point tolerances too.
 
 ## Read the scores
 

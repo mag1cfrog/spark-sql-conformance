@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,29 @@ import reference_diff
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_new_release_rejects_clean_sparse_checkout_missing_a_golden_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            root = repo / reference.SQL_TESTS
+            for name in ("inputs/x.sql", "results/x.sql.out", "inputs/ignored.sql"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+            git("init", "-q")
+            git("add", ".")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.org",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "test: seed Spark sources")
+            git("tag", "v9.9.9")
+            self.assertEqual(reference.spark_sources("9.9.9", repo), (root, git("rev-parse", "HEAD")))
+            git("sparse-checkout", "set", "--no-cone", f"/{reference.SQL_TESTS}/inputs/ignored.sql")
+            self.assertEqual(git("status", "--porcelain"), "")
+            with self.assertRaisesRegex(ValueError, "incomplete.*x.sql"):
+                reference.spark_sources("9.9.9", repo)
+
     def test_ci_discovers_every_release_with_exact_sources_and_complete_goldens(self):
         dirs = {p.name for p in reference.REFERENCES.iterdir() if p.is_dir()}
         self.assertEqual(dirs, set(reference.REVISIONS))

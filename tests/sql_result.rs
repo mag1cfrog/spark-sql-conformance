@@ -35,7 +35,20 @@ fn variant_numbers_score_the_same_through_both_rust_interfaces() -> std::io::Res
 
 #[test]
 fn variant_json_preserves_keys_and_rejects_ambiguous_objects() {
+    for key in [
+        "$serde_json::private::Number",
+        "$serde_json::private::RawValue",
+    ] {
+        let raw = format!(r#"[{{"{key}":"6.12"}}]"#);
+        let cell = SqlResult::variant_json(&raw).unwrap();
+        assert_eq!(cell[0][key], "6.12");
+        assert_eq!(cell.to_string(), raw);
+    }
     let text = r#"{"x":[{"$serde_json::private::RawValue":"6.12","v":6.12000000000000001}]}"#;
+    assert_eq!(
+        SqlResult::variant_json(text).unwrap(),
+        json!({"$variant":text})
+    );
     let result = QueryResult::try_from(SqlResult {
         names: vec!["v".into()],
         types: vec![json!("variant")],

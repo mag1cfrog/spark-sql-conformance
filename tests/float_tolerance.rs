@@ -215,6 +215,10 @@ fn names_only_scores_and_hashes_follow_the_same_rules() -> TestResult {
             near.report,
             serde_json::from_value::<Report>(json!(near.report))?
         );
+        assert_eq!(
+            near.report,
+            serde_json::from_slice::<Report>(&serde_json::to_vec(&near.report)?)?
+        );
         assert!(RunReport::from_suites(vec![exact, near]).is_err());
         let run = RunReport::from_suites(vec![score("one", rules)?])?;
         let rows = run.row_comparison();

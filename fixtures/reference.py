@@ -64,6 +64,12 @@ def spark_sources(version, checkout):
     expected = REVISIONS.get(version) or git("rev-parse", f"refs/tags/{tag}^{{commit}}")
     if revision != expected or git("status", "--porcelain", "--untracked-files=all", "--", SQL_TESTS):
         raise ValueError(f"expected clean Spark {version} SQL tests at {expected}")
+    # A clean sparse checkout can omit both a query and its expected output.
+    tracked = git("ls-tree", "-rz", "--name-only", revision, "--",
+                  f"{SQL_TESTS}/inputs", f"{SQL_TESTS}/results")
+    for name in tracked.split("\0"):
+        if name and not (checkout / name).is_file():
+            raise ValueError(f"incomplete Spark {version} checkout: missing {name}")
     return checkout / SQL_TESTS, revision
 
 

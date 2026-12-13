@@ -128,13 +128,17 @@ impl<'de> Deserialize<'de> for Report {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct View {
-            #[serde(flatten)]
-            comparison: Comparison,
+            // Flattening buffers decimals as maps with serde_json/arbitrary_precision.
+            #[serde(default)]
+            profile: Profile,
+            #[serde(default)]
+            float_tolerance: FloatTolerance,
             summary: Summary,
             failures: Vec<Failure>,
         }
         let View {
-            comparison,
+            profile,
+            float_tolerance,
             summary,
             failures,
         } = View::deserialize(deserializer)?;
@@ -152,7 +156,7 @@ impl<'de> Deserialize<'de> for Report {
             }
         }
         let report = Self {
-            comparison,
+            comparison: profile.with_float_tolerance(float_tolerance),
             total,
             failures,
         };
