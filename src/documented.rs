@@ -10,7 +10,7 @@ use crate::{Case, Expectation, FailureKind, Outcome, Suite};
 /// Load the 1,432 documented queries in both ANSI modes. These examples
 /// compare executed types and row multisets. Column labels were not captured.
 pub fn documented_examples() -> serde_json::Result<Suite<Outcome<TypedRows>>> {
-    serde_json::from_str(include_str!("../fixtures/documented.json"))
+    crate::SparkVersion::default().documented_examples()
 }
 
 /// Use Spark JSON types in column order. Keep booleans and integers as JSON

@@ -14,6 +14,7 @@ mod run_report;
 mod runner;
 mod spark_suite;
 mod sql_result;
+mod version;
 mod window;
 
 #[cfg(feature = "arrow")]
@@ -29,6 +30,7 @@ pub use spark_suite::{
     ExecutionError, SparkCase, SparkSuite, SqlDiagnostic, leading_sql_condition,
 };
 pub use sql_result::SqlResult;
+pub use version::SparkVersion;
 
 use std::collections::BTreeMap;
 
@@ -36,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 /// Load the two input tables and Spark 4.2.0 results without starting Spark.
 pub fn registered_queries() -> serde_json::Result<Suite> {
-    serde_json::from_str(include_str!("../fixtures/registered-queries.json"))
+    SparkVersion::default().registered_queries()
 }
 
 /// Read-only queries from Apache Spark v4.2.0's SQLQueryTestSuite.
@@ -45,13 +47,13 @@ pub fn registered_queries() -> serde_json::Result<Suite> {
 /// setup and cleanup statements in the original file.
 /// Reproduce with `python3 fixtures/import_apache.py PATH_TO_SQL_TESTS --check`.
 pub fn apache_queries() -> serde_json::Result<Suite<Outcome<QueryResult>>> {
-    serde_json::from_str(include_str!("../fixtures/apache.json"))
+    SparkVersion::default().apache_queries()
 }
 
 /// Standalone SQL regressions with both ANSI settings, checked against PySpark.
 /// Each case records the executed column names and types or an error condition.
 pub fn regression_queries() -> serde_json::Result<Suite<Outcome<QueryResult>>> {
-    serde_json::from_str(include_str!("../fixtures/regressions.json"))
+    SparkVersion::default().regression_queries()
 }
 
 /// Reference results for queries sharing one set of logical inputs.
@@ -172,16 +174,27 @@ mod tests {
     }
 
     #[test]
-    fn apache_files_keep_statement_order_and_spark_error_conditions() -> serde_json::Result<()> {
-        let suite = apache_queries()?;
-        assert_eq!(suite.spark_version, "4.2.0");
+    fn apache_files_keep_statement_order_and_spark_error_conditions() -> std::io::Result<()> {
+        for &version in SparkVersion::ALL {
+            check_apache(version)?;
+        }
+        Ok(())
+    }
+
+    fn check_apache(version: SparkVersion) -> std::io::Result<()> {
+        let suite = version.apache_queries()?;
+        assert_eq!(suite.spark_version, version.as_str());
         assert_eq!(suite.timezone, "UTC");
         assert!(suite.tables.is_empty());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/references")
+            .join(version.as_str());
         let snapshot: serde_json::Value =
-            serde_json::from_str(include_str!("../fixtures/apache-inventory.json"))?;
+            serde_json::from_slice(&std::fs::read(root.join("apache-inventory.json"))?)?;
+        assert_eq!(snapshot["spark_version"], version.as_str());
         let mut ids = Vec::new();
         let mut expected_errors = 0;
-        for file in include_str!("../fixtures/apache-files.txt").lines() {
+        for file in std::fs::read_to_string(root.join("apache-files.txt"))?.lines() {
             let entry = &snapshot["files"][file];
             expected_errors += entry["expected_errors"].as_u64().unwrap();
             for i in 1..=entry["blocks"].as_u64().unwrap() {

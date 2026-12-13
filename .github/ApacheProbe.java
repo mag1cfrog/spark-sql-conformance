@@ -124,6 +124,7 @@ public final class ApacheProbe {
             .config("spark.ui.showConsoleProgress", false)
             .config("spark.sql.shuffle.partitions", 4)
             .config("spark.sql.timeType.enabled", true)
+            .config("spark.sql.planChangeValidation", request.path("spark_version").asText().equals("4.3.0"))
             .config("spark.sql.datetime.java8API.enabled", true)
             .config("spark.sql.optimizer.excludedRules",
                     "org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation")

@@ -12,6 +12,12 @@ SQL. Each ANSI setting is a separate execution.
 | `regressions` | 625 | 159 | 784 |
 | **All suites** | **7,593** | **2,164** | **9,757** |
 
+For [Spark 4.3.0](cli.md#choose-a-spark-release), the Apache suite has
+5,833 cases. The other suites use the same SQL with answers recorded on
+4.3.0. In total, Spark returns rows for 7,405 cases and errors for 2,100.
+Different releases can include different queries, so compare engine
+scores within one release.
+
 Run `spark-sql-conformance reference --format json > reference.json` with
 Java 21 and `uv` to verify the full selection against PySpark. Run
 [one suite or case](cli.md) to investigate a difference.
@@ -32,10 +38,15 @@ top-level names. See [how to rebuild the answers](capture.md).
 
 ## Apache golden files
 
-The [Apache suite](apache.md) covers 107 of Spark's 349 default golden
-files. Each query runs with ANSI on in UTC, either on its own or with
-local temporary views. Each ID keeps the original file path and statement
-number. Gaps in numbering account for view setup and cleanup.
+The [Apache suite](apache.md) covers 107 of 349 default golden files
+in Spark 4.2.0 and 105 of 367 in Spark 4.3.0. Each query runs with
+ANSI on in UTC, either on its own or with local temporary views.
+Each ID keeps the original file path and statement number. Gaps in
+numbering account for view setup and cleanup.
+
+For Spark 4.3.0, the PySpark and Java checks enable
+`spark.sql.planChangeValidation` to match Spark's own tests. With that
+setting off, `group-analytics.sql#105` returns a different error code.
 
 ## SQL regressions
 
@@ -55,7 +66,7 @@ in `sail-regressions` and `function-resolution` first.
 ```sh
 mkdir -p target
 python3 -B fixtures/import_regressions.py "$FIXTURES" target/regressions.json
-diff -u fixtures/regressions.json target/regressions.json
+diff -u fixtures/references/4.2.0/regressions.json target/regressions.json
 cargo run --locked -- reference --suite regressions
 ```
 

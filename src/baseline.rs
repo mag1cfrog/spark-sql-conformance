@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use spark_sql_conformance::{FailureKind, InputMode, Profile, Suite, Summary};
+use spark_sql_conformance::{FailureKind, InputMode, Profile, SparkVersion, Suite, Summary};
 
 use super::{REPORT_VERSION, SuiteReport};
 
@@ -40,6 +40,7 @@ impl Baseline {
         path: &Path,
         profile: Profile,
         input_mode: InputMode,
+        version: SparkVersion,
     ) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let saved: Self =
@@ -65,6 +66,12 @@ impl Baseline {
         let mut names = BTreeSet::new();
         let mut total = 0usize;
         for s in &saved.suites {
+            if s.spark_version != version.as_str() {
+                return Err(format!(
+                    "baseline suite {} uses Spark {}, requested {version}",
+                    s.name, s.spark_version
+                ));
+            }
             if s.report.profile() != profile {
                 return Err(format!("inconsistent profile in baseline suite {}", s.name));
             }

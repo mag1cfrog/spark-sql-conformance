@@ -100,7 +100,7 @@ def main():
                           for field in frame.schema]
                 cases.append(dict(id=name, ansi=ansi, sql=sql, schema=schema, rows=rows))
         output = dict(spark_version=spark.version, timezone="UTC", tables=tables, cases=cases)
-        path = Path(__file__).with_name("registered-queries.json")
+        path = Path(__file__).resolve().parent / "references" / "4.2.0" / "registered-queries.json"
         path.write_text(json.dumps(output, indent=2) + "\n")
     finally:
         spark.stop()

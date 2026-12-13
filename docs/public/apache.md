@@ -35,7 +35,8 @@ cargo run --locked -- reference --suite apache
 The importer checks hashes for the SQL input and golden output, then
 matches each statement in sequence. It selects the Java 21 output for
 `try_aggregates.sql`. A conversion failure stops the batch before writing.
-Review `fixtures/apache-files.txt` and `fixtures/apache.json` together.
+Review `apache-files.txt` and `apache.json` together in
+`fixtures/references/4.2.0/`.
 Without flags the importer rebuilds the current file list. Use `--add`
 with paths relative to `sql-tests/inputs` to add individual eligible files.
 
@@ -91,5 +92,5 @@ produce exit code 2.
 
 Adding imports updates the counts automatically. Use `--write` in place
 of `--check` only when revising the snapshot. Review the changes to
-`fixtures/apache-inventory.json` for dependencies that the SQL syntax
+`fixtures/references/4.2.0/apache-inventory.json` for dependencies that the SQL syntax
 alone cannot reveal.

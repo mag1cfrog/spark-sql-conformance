@@ -21,6 +21,7 @@ import re
 
 HERE = Path(__file__).resolve().parent
 REFERENCE = json.loads((HERE / "reference.json").read_text(encoding="utf-8"))
+REFERENCE_DIR = HERE.parent / "fixtures" / "references" / REFERENCE["suites"][0]["spark_version"]
 FIXTURES = {"registered": "registered-queries", "documented": "documented", "apache": "apache",
             "regressions": "regressions"}
 # Pinned independently of the submitted reports. test_board exercises the
@@ -39,7 +40,7 @@ KINDS = ("value_mismatch", "type_mismatch", "error_mismatch", "unsupported", "ru
 def cases():
     result = {}
     for name, stem in FIXTURES.items():
-        path = HERE.parent / "fixtures" / f"{stem}.json"
+        path = REFERENCE_DIR / f"{stem}.json"
         records = json.loads(path.read_text(encoding="utf-8"))["cases"]
         result[name] = {(c["id"], c["ansi"]): "error" in c for c in records}
     return result

@@ -9,7 +9,7 @@ import import_regressions as capture
 
 class Regressions(unittest.TestCase):
     def test_checked_in_cases(self):
-        path = capture.HERE / "regressions.json"
+        path = capture.REFERENCE / "regressions.json"
         cases = json.loads(path.read_text())["cases"]
         self.assertEqual(len(cases), 784)
         self.assertEqual(sum("error" in q for q in cases), 159)
@@ -22,7 +22,7 @@ class Regressions(unittest.TestCase):
         self.assertEqual(by_mode[0], by_mode[1])
         self.assertEqual(len({key.split("/")[0] for key, _ in by_mode[0]}), 14)
         for name in ("documented", "apache"):
-            previous = json.loads((capture.HERE / f"{name}.json").read_text())
+            previous = json.loads((capture.REFERENCE / f"{name}.json").read_text())
             self.assertTrue(queries.isdisjoint(
                 (q["sql"], q["ansi"]) for q in previous["cases"] if not q.get("views")))
 

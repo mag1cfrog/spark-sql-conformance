@@ -162,7 +162,7 @@ impl RunReport {
         }
     }
 
-    /// Combine collections with the same comparison profile and input mode.
+    /// Combine collections with the same Spark release, profile and input mode.
     pub fn from_suites(suites: Vec<SuiteReport>) -> io::Result<Self> {
         let first = suites.first().ok_or_else(|| {
             io::Error::new(
@@ -174,6 +174,12 @@ impl RunReport {
         let input_mode = first.input_mode;
         let mut seen = std::collections::BTreeSet::new();
         for s in &suites {
+            if s.spark_version != first.spark_version {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "all collections must use the same Spark version",
+                ));
+            }
             if s.input_mode != input_mode {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -199,6 +205,10 @@ impl RunReport {
         })
     }
 
+    /// Exact Spark release used by every collection in this run.
+    pub fn spark_version(&self) -> &str {
+        &self.suites[0].spark_version
+    }
     pub fn summary(&self) -> &Summary {
         &self.summary
     }

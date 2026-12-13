@@ -25,7 +25,7 @@ ROSTER = board.load(HERE / "roster.json")
 def case_list():
     return [[name, c["id"], int(c["ansi"]), int("error" in c), c["sql"]]
             for name, stem in board.FIXTURES.items()
-            for c in board.load(HERE.parent / "fixtures" / f"{stem}.json")["cases"]]
+            for c in board.load(board.REFERENCE_DIR / f"{stem}.json")["cases"]]
 
 
 def reference_details():
@@ -33,7 +33,7 @@ def reference_details():
     # large integer in the recorded results.
     details = []
     for stem in board.FIXTURES.values():
-        fixture = board.load(HERE.parent / "fixtures" / f"{stem}.json")
+        fixture = board.load(board.REFERENCE_DIR / f"{stem}.json")
         for c in fixture["cases"]:
             result = {k: c[k] for k in ("error", "types", "schema", "rows") if k in c}
             result = c.get("result", result)
@@ -104,7 +104,7 @@ def roster_hash():
 
 
 def fixture_hashes():
-    root = HERE.parent / "fixtures"
+    root = board.REFERENCE_DIR
     return {stem: sha256((root / f"{stem}.json").read_bytes()).hexdigest()
             for stem in [*board.FIXTURES.values(), "arrow-inputs"]}
 

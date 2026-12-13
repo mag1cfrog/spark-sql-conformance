@@ -8,7 +8,7 @@ import re
 
 from apache_golden import answer
 
-TARGET = Path(__file__).with_name("apache.json")
+TARGET = Path(__file__).resolve().parent / "references" / "4.2.0" / "apache.json"
 SELECTION = TARGET.with_name("apache-files.txt")
 MANIFEST = TARGET.with_name("apache-inventory.json")
 IN_SCOPE = {"standalone", "static_inputs"}

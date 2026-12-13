@@ -13,10 +13,11 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+REFERENCE = ROOT / "fixtures" / "references" / "4.2.0"
 
 
 def apache_counts():
-    fixtures = ROOT / "fixtures"
+    fixtures = REFERENCE
     files = (fixtures / "apache-files.txt").read_text(encoding="utf-8").splitlines()
     inventory = json.loads((fixtures / "apache-inventory.json").read_text(encoding="utf-8"))["files"]
     queries = sum(inventory[f]["blocks"] - len(inventory[f].get("setup", [])) for f in files)
@@ -27,7 +28,7 @@ def apache_counts():
 def customers_ipc(batch):
     tables = batch.get("arrow_inputs")
     if tables is None:
-        tables = json.loads((ROOT / "fixtures/arrow-inputs.json").read_text())
+        tables = json.loads((REFERENCE / "arrow-inputs.json").read_text())
     return next(t["ipc_base64"] for group in tables.values() for t in group
                 if t["name"] == "customers")
 
@@ -44,6 +45,8 @@ def adapter(mode):
             return
         print("unexpected restart", file=sys.stderr)
     batch = json.load(sys.stdin)
+    if mode.startswith("version="):
+        assert batch["spark_version"] == mode.split("=")[1]
     # Option-like arguments after the program must reach the child unchanged.
     assert sys.argv[3:] == ["--suite", "child argument"]
     if mode == "arrow" or batch.get("input_mode") == "arrow":
@@ -271,6 +274,44 @@ class Cli(unittest.TestCase):
                 result = json.loads(run.stdout)
                 self.assertIn("duplicate", result["error"])
                 self.assertNotIn("summary", result)
+
+    def test_version_selects_answers_and_reaches_the_adapter(self):
+        args = ("run", "--suite", "registered", "--case", "empty_rollup", "--format", "json")
+        for arrow in (False, True):
+            inputs = ("--inputs", "arrow") if arrow else ()
+            with self.subTest(arrow=arrow), tempfile.TemporaryDirectory() as directory:
+                old = self.run_cli(*args, *inputs, "--", mode="version=4.2.0", arrow=arrow)
+                self.assertEqual(old.returncode, 0, old.stderr)
+                path = Path(directory) / "before.json"
+                path.write_text(old.stdout, encoding="utf-8")
+                opts = (*args, *inputs, "--spark-version", "4.3.0")
+                current = self.run_cli(*opts, "--", mode="version=4.3.0", arrow=arrow)
+                self.assertEqual(current.returncode, 0, current.stderr)
+                suite, = json.loads(current.stdout)["suites"]
+                self.assertEqual(suite["spark_version"], "4.3.0")
+                self.assertNotEqual(suite["suite_sha256"], json.loads(old.stdout)["suites"][0]["suite_sha256"])
+                mismatch = self.run_cli(*opts, "--baseline", str(path), "--", arrow=arrow)
+                self.assertEqual(mismatch.returncode, 2, mismatch.stderr)
+                self.assertIn("uses Spark 4.2.0, requested 4.3.0", mismatch.stderr)
+                self.assertNotIn("diagnostics", mismatch.stderr)
+                path.write_text(current.stdout, encoding="utf-8")
+                replay = self.run_cli(*opts, "--baseline", str(path), "--", arrow=arrow)
+                self.assertEqual(replay.returncode, 0, replay.stderr)
+
+    def test_versions_control_selection_and_fail_before_starting_an_adapter(self):
+        args = ("run", "--suite", "apache", "--case", "group-analytics.sql#105", "--format", "json")
+        old = self.run_cli(*args, "--spark-version", "4.2.0", "--")
+        self.assertEqual(old.returncode, 2, old.stderr)
+        self.assertIn("no cases matched", old.stderr)
+        current = self.run_cli(*args, "--spark-version", "4.3.0", "--",
+                               mode='failure:{"error":"PLAN_VALIDATION_FAILED_RULE_IN_BATCH"}')
+        self.assertEqual(current.returncode, 0, current.stderr)
+        self.assertEqual(json.loads(current.stdout)["summary"]["passed"], 1)
+        for action in ("run", "reference"):
+            invalid = self.run_cli(action, "--spark-version", "4.3.1", "--")
+            self.assertEqual(invalid.returncode, 2, invalid.stderr)
+            self.assertIn("unsupported Spark version", invalid.stderr)
+            self.assertNotIn("diagnostics", invalid.stderr)
 
     def test_input_modes_are_explicit_and_cannot_share_a_baseline(self):
         args = ("run", "--suite", "registered", "--case", "empty_rollup", "--format", "json")
@@ -867,7 +908,7 @@ os.execv(sys.argv[3], sys.argv[3:])
         summary = json.loads(result.stdout)["summary"]
         self.assertEqual((summary["total"], summary["unsupported"], summary["engine_error"]),
                          (24, 22, 2))
-        cases = json.loads((ROOT / "fixtures/registered-queries.json").read_text())["cases"]
+        cases = json.loads((REFERENCE / "registered-queries.json").read_text())["cases"]
         sizes = [24] + [23-i for i, q in enumerate(cases) if q["id"] == "empty_rollup" and i < 23]
         self.assertEqual([int(line.split()[1]) for line in result.stderr.splitlines()
                           if line.startswith("received ")], sizes)

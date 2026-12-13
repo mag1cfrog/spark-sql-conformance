@@ -6,9 +6,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    Expectation, InputMode, Observation, Outcome, Profile, RunReport, SetupFailure, SqlResult,
-    Suite, SuiteReport, View, apache_queries, documented_examples, registered_queries,
-    regression_queries, window::micros,
+    Expectation, InputMode, Observation, Outcome, Profile, RunReport, SetupFailure, SparkVersion,
+    SqlResult, Suite, SuiteReport, View, window::micros,
 };
 
 /// One query and the complete ordered list of tables it needs. Only the
@@ -19,6 +18,7 @@ pub struct SparkCase<'a, T = View> {
     sql: &'a str,
     ansi: bool,
     timezone: &'a str,
+    spark_version: SparkVersion,
     tables: &'a [T],
     reset_session: bool,
     started: &'a OnceLock<SystemTime>,
@@ -58,6 +58,10 @@ impl<'a, T> SparkCase<'a, T> {
     }
     pub fn ansi(&self) -> bool {
         self.ansi
+    }
+    /// Spark release used as the reference for this query.
+    pub fn spark_version(&self) -> SparkVersion {
+        self.spark_version
     }
     pub fn timezone(&self) -> &'a str {
         self.timezone
@@ -177,12 +181,13 @@ impl From<serde_json::Error> for ExecutionError {
 
 type LoadTables<T> = fn(&str, &str, bool, Vec<View>) -> io::Result<Vec<T>>;
 
-/// A query selection across the Spark 4.2 collections. Defaults to Full.
+/// A query selection across the bundled collections. Defaults to Full on Spark 4.2.0.
 /// Empty selections fail before the engine receives any query.
 #[derive(Debug)]
 #[must_use]
 pub struct SparkSuite<T = View> {
     collection: Option<&'static str>,
+    version: SparkVersion,
     profile: Profile,
     id: Option<String>,
     ansi: Option<bool>,
@@ -195,6 +200,7 @@ impl Default for SparkSuite {
     fn default() -> Self {
         Self {
             collection: None,
+            version: SparkVersion::default(),
             profile: Profile::default(),
             id: None,
             ansi: None,
@@ -242,6 +248,7 @@ impl SparkSuite {
     pub fn with_arrow_inputs(self) -> SparkSuite<crate::ArrowTable> {
         SparkSuite {
             collection: self.collection,
+            version: self.version,
             profile: self.profile,
             id: self.id,
             ansi: self.ansi,
@@ -253,6 +260,17 @@ impl SparkSuite {
 }
 
 impl<T> SparkSuite<T> {
+    /// Select the Spark release for all queries, answers and input tables.
+    ///
+    /// ```
+    /// use spark_sql_conformance::{SparkSuite, SparkVersion};
+    /// let suite = SparkSuite::all().with_spark_version(SparkVersion::V4_3);
+    /// ```
+    pub fn with_spark_version(mut self, version: SparkVersion) -> Self {
+        self.version = version;
+        self
+    }
+
     pub fn with_profile(mut self, profile: Profile) -> Self {
         self.profile = profile;
         self
@@ -309,7 +327,7 @@ impl<T> SparkSuite<T> {
         if includes("registered") {
             self.collect(
                 "registered",
-                registered_queries()?,
+                self.version.registered_queries()?,
                 &mut execute,
                 &mut reports,
             )
@@ -318,20 +336,25 @@ impl<T> SparkSuite<T> {
         if includes("documented") {
             self.collect(
                 "documented",
-                documented_examples()?,
+                self.version.documented_examples()?,
                 &mut execute,
                 &mut reports,
             )
             .await?;
         }
         if includes("apache") {
-            self.collect("apache", apache_queries()?, &mut execute, &mut reports)
-                .await?;
+            self.collect(
+                "apache",
+                self.version.apache_queries()?,
+                &mut execute,
+                &mut reports,
+            )
+            .await?;
         }
         if includes("regressions") {
             self.collect(
                 "regressions",
-                regression_queries()?,
+                self.version.regression_queries()?,
                 &mut execute,
                 &mut reports,
             )
@@ -388,6 +411,7 @@ impl<T> SparkSuite<T> {
                 sql: &case.sql,
                 ansi: case.ansi,
                 timezone: &suite.timezone,
+                spark_version: self.version,
                 tables: &tables,
                 reset_session,
             };

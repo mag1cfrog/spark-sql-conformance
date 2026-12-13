@@ -1,16 +1,17 @@
 # Rebuild PySpark answers
 
-Run these commands from the repository root with Python 3.10 or later,
-`uv` and Java 21. The registered query script updates its fixture in place.
+These scripts rebuild the Spark 4.2.0 reference. Run them from the
+repository root with Python 3.10 or later, `uv` and Java 21.
+The registered query script updates its fixture in place.
 The documented example script writes to a path you choose so you can
 review the results before replacing the snapshot.
 
 ```sh
 uv run --script fixtures/capture_registered_queries.py
-git diff -- fixtures/registered-queries.json
+git diff -- fixtures/references/4.2.0/registered-queries.json
 mkdir -p target
 python3 fixtures/capture_documented.py target/documented.json
-diff -u fixtures/documented.json target/documented.json
+diff -u fixtures/references/4.2.0/documented.json target/documented.json
 ```
 
 `fixtures/documented-queries.json` contains the 1,432 example IDs and SQL
@@ -32,7 +33,7 @@ order.
 
 ```sh
 uv run --script fixtures/capture_arrow_inputs.py
-git diff -- fixtures/arrow-inputs.json
+git diff -- fixtures/references/4.2.0/arrow-inputs.json
 uv run --script fixtures/capture_arrow_inputs.py --check
 ```
 

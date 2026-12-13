@@ -16,7 +16,7 @@ from pyspark.sql import SparkSession, functions as F
 from pyspark.sql.types import TimeType, YearMonthIntervalType
 
 
-FIXTURES = Path(__file__).resolve().parent
+FIXTURES = Path(__file__).resolve().parent / "references" / "4.2.0"
 OUTPUT = FIXTURES / "arrow-inputs.json"
 
 
@@ -97,7 +97,7 @@ def main():
     data = (json.dumps(groups, indent=2, sort_keys=True) + "\n").encode()
     if args.check:
         if OUTPUT.read_bytes() != data:
-            raise SystemExit("Arrow inputs differ. Rebuild and review fixtures/arrow-inputs.json.")
+            raise SystemExit(f"Arrow inputs differ. Rebuild and review {OUTPUT}.")
     else:
         OUTPUT.write_bytes(data)
     print(f"{len(groups)} input groups, {sum(map(len, groups.values()))} tables")

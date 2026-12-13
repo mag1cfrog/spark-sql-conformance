@@ -4,7 +4,7 @@ If you want to know how often a read-only engine returns the right data,
 start with `--profile data`. Choose `schema` if an application looks up
 columns by name. The default, `full`, also checks the errors Spark raises.
 
-| Profile | Cases across all suites | What must match |
+| Profile | Cases in the default reference | What must match |
 | --- | ---: | --- |
 | `data` | 7,593 | Column count, types in column order and row contents |
 | `schema` | 7,593 | Everything in `data` plus recorded top-level column names |

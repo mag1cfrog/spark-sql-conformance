@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
+REFERENCE = HERE / "references" / "4.2.0"
 TOPICS = {
     "2934": "grouping-casts",
     "2955": "nested-intervals",
@@ -58,7 +59,7 @@ def inputs(root):
 def selection(root):
     seen = set()
     for name in ("registered-queries", "documented", "apache"):
-        fixture = json.loads((HERE / f"{name}.json").read_text(encoding="utf-8"))
+        fixture = json.loads((REFERENCE / f"{name}.json").read_text(encoding="utf-8"))
         if not fixture["tables"]:
             seen.update((q["sql"], q["ansi"]) for q in fixture["cases"] if not q.get("views"))
     expected = {}

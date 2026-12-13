@@ -1,6 +1,6 @@
 # Test a SQL engine from Rust
 
-Compare your engine's results with Apache Spark 4.2.0 in a Rust test.
+Compare your engine's results with Apache Spark in a Rust test.
 The crate includes the SQL, input tables and answers. Your engine runs
 the queries. To try a complete test first, [run one query with SQLite
 and Arrow](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
@@ -48,6 +48,11 @@ async fn check(session: &mut impl Session) -> io::Result<()> {
     Ok(())
 }
 ```
+
+The default reference is Spark 4.2.0. For Spark 4.3.0, import
+`SparkVersion` and call `.with_spark_version(SparkVersion::V4_3)` on
+the suite. Use `SparkVersion::ALL` to run a separate check for each
+bundled release.
 
 Call `check(&mut session).await?` from your test. The runner returns a
 report even when every query fails. The helper saves both files before

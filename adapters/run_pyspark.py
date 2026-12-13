@@ -234,6 +234,10 @@ def main():
         .config("spark.sql.shuffle.partitions", "4" if apache else "1")
         .config("spark.sql.session.timeZone", request["timezone"])
     )
+    if request["spark_version"] == "4.3.0":
+        # Match the test harness that produced the plan-validation error in
+        # group-analytics.sql. Normal Spark sessions skip this validation.
+        builder.config("spark.sql.planChangeValidation", "true")
     if apache:
         # Match SQLQueryTestSuite and SharedSparkSession. Evaluating VALUES
         # early changes seeded random sequences and aggregate rounding.
