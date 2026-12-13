@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## [0.2.0](https://github.com/mag1cfrog/spark-sql-conformance/compare/v0.1.0...v0.2.0) - 2026-12-13
+
+### Added
+
+- compare Spark releases on the SQL leaderboard and in CI ([#10](https://github.com/mag1cfrog/spark-sql-conformance/pull/10))
+- compare SQL engines against Spark 4.2 and 4.3 ([#9](https://github.com/mag1cfrog/spark-sql-conformance/pull/9))
+- add the Spark SQL leaderboard and 784 regression cases ([#7](https://github.com/mag1cfrog/spark-sql-conformance/pull/7))
+- export a Python adapter and unify Spark SQL error matching ([#6](https://github.com/mag1cfrog/spark-sql-conformance/pull/6))
+- [**breaking**] run every Spark SQL suite with one adapter and optional Arrow IPC ([#5](https://github.com/mag1cfrog/spark-sql-conformance/pull/5))
+
+### Other
+
+- make the Spark SQL leaderboard easy to find ([#8](https://github.com/mag1cfrog/spark-sql-conformance/pull/8))
+- lead with one SQL comparison and publish the user guide with Zensical ([#3](https://github.com/mag1cfrog/spark-sql-conformance/pull/3))
+
 ## [0.1.0]
 
 ### Added
