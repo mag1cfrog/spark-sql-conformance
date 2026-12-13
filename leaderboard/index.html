@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spark SQL leaderboard | Spark SQL Conformance</title>
+<style>
+@font-face{font-family:Inter;src:url(data:font/woff2;base64,@Inter@);font-weight:100 900;font-display:swap}
+@font-face{font-family:Source;src:url(data:font/woff2;base64,@Serif@);font-weight:500;font-display:swap}
+@font-face{font-family:Source;src:url(data:font/woff2;base64,@SerifItalic@);font-style:italic;font-weight:500;font-display:swap}
+/*STYLE*/
+</style></head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+<symbol id="magnify" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="sort" viewBox="0 0 24 24"><path d="M12 3v18m-7-7 7 7 7-7"/></symbol>
+<symbol id="adjust" viewBox="0 0 24 24"><path d="M3 7h13m4 0h1M3 17h3m4 0h11"/><circle cx="18" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></symbol>
+<symbol id="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h18m-7-7 7 7-7 7"/></symbol>
+<symbol id="compare-icon" viewBox="0 0 24 24"><path d="M3 8h17l-4-4M21 16H4l4 4"/></symbol>
+</svg>
+<header><div class="wrap nav">
+<a class="wordmark" href="https://mag1cfrog.github.io/spark-sql-conformance/">
+<svg viewBox="0 0 36 34" fill="currentColor" aria-hidden="true"><path d="M1 13 17 3l16 10-16 10zM1 19l4-2.5 12 7.4 12-7.4 4 2.5-16 10Z"/><path fill="#ff552f" d="M17 0 33 10 17 20 1 10Z"/><path fill="#fff" d="m17 5 8 5-8 5-8-5Z"/></svg>
+Spark SQL <span>Conformance</span></a>
+<nav><a href="#rankings" class="active">Leaderboard</a><a href="#compare">Compare</a><button id="method">Methodology</button></nav>
+<div class="outbound"><a href="https://mag1cfrog.github.io/spark-sql-conformance/">Docs <svg><use href="#external"/></svg></a><a class="gh" href="https://github.com/mag1cfrog/spark-sql-conformance" aria-label="GitHub repository"><svg viewBox="0 0 24 24"><path d="M12 .8A11.4 11.4 0 0 0 8.4 23c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7 0-.7 0-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.4-1.3-5.4-5.8 0-1.3.4-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11 11 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.4 5.8.5.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.4 11.4 0 0 0 12 .8Z"/></svg></a></div>
+</div></header>
+<main id="rankings">
+<section class="top"><div class="wrap">
+<div class="intro">
+<div><h1>Spark SQL <em>leaderboard</em></h1>
+<p id="subtitle"></p></div>
+<div class="meta"><span id="stamp"></span><button id="export"><svg><use href="#download"/></svg>Export CSV</button></div>
+</div>
+<div class="tools">
+<div id="modes" class="tabs" role="group" aria-label="Input mode"><button data-mode="sql">SQL inputs</button><button data-mode="arrow">Arrow inputs</button></div>
+<label class="scope"><svg><use href="#adjust"/></svg><select id="suite" aria-label="Test suite"><option value="all">All suites</option><option value="apache">Apache golden</option><option value="documented">Functions</option><option value="regressions">Regressions</option><option value="registered">Registered tables</option></select><svg><use href="#down"/></svg></label>
+<div class="key" id="key" aria-label="Chart legend"></div>
+</div>
+<div id="chart" aria-label="Pass rates by profile"></div><div id="tip" hidden></div>
+</div></section>
+<section class="wrap tables">
+<div class="table-top"><h2>Engine rankings</h2>
+<div class="find"><svg><use href="#magnify"/></svg><input type="search" placeholder="Filter engines" id="filter" aria-label="Filter engines"></div>
+<label class="switch"><input id="extras" type="checkbox" checked><span></span>Baselines</label>
+</div>
+<div id="table"></div>
+<div class="caption"><span id="explain" role="status"></span><button id="why">How scores work <svg><use href="#arrow"/></svg></button></div>
+</section>
+<section class="wrap pair" id="compare">
+<div class="pair-top"><h2>Head to head</h2><div id="context"></div></div>
+<div class="pair-body">
+<div class="versus"><select id="left" aria-label="First engine"></select><button id="swap" aria-label="Swap engines"><svg><use href="#compare-icon"/></svg></button><select id="right" aria-label="Second engine"></select></div>
+<div id="line"></div><div id="sets" role="group" aria-label="Show cases by outcome"></div>
+<div class="searchbar"><div class="find"><svg><use href="#magnify"/></svg><input type="search" placeholder="Search SQL or a case ID" id="lookup" aria-label="Search SQL or a case ID"></div><span id="counter" role="status"></span></div>
+<div id="examples"></div>
+<div class="pages"><button id="back">Previous</button><button id="more">Next</button></div>
+</div></section>
+</main>
+<footer class="wrap"><button id="about">Sources and licenses</button><a href="https://mag1cfrog.github.io/spark-sql-conformance/suites/">Test coverage <svg><use href="#external"/></svg></a><a href="#rankings">Back to top</a></footer>
+<dialog id="info"><form method="dialog"><button>Close</button></form>
+<h2>How scores work</h2>
+<p><b>Data</b> checks the rows and column types for queries where Spark returns a result. <b>Schema</b> also checks recorded top-level column names. <b>Full</b> adds queries where Spark expects an error.</p>
+<p>Each query and ANSI setting counts once. A query stays in the denominator if an engine rejects it, fails to load its input, crashes or times out. Equal pass counts share a rank.</p>
+<p>In <b>SQL</b> mode, engines build tables from view definitions. In <b>Arrow</b> mode, engines load tables prepared by Spark. The query stays the same.</p>
+<p>The regression suite draws on Delta Arrow Reader tests, including examples from Sail. Spark supplies the answers. The selection reflects the areas these projects work on.</p>
+<p>The chart starts with ranked builds. Native DataFusion, DuckDB and SQLGlot with DuckDB serve as unranked baselines. The table also shows two Spark versions for comparison. A runner error excludes a run from ranking.</p>
+<p><b>DAR release</b> uses the public Python package. It reads temporary Delta tables in both input modes and has no Spark ANSI switch. If Delta cannot store the input type, the query counts as an input failure. <b>DAR staging</b> uses an unreleased SQL layer and in-memory tables. Use the comparison below to inspect where they differ.</p>
+<p>Open a row for failure counts. Click a score column to sort. Select a suite column to rank that suite with the current profile. Choose All suites to return to the overall score. Compare two engines below to see individual queries.</p>
+<p>Scores measure SQL behavior. They do not measure Delta scan performance, DataFrame API coverage or query speed.</p>
+</dialog>
+<dialog id="sources"><form method="dialog"><button>Close</button></form><h2>Sources and licenses</h2><pre>@NOTICE@</pre></dialog>
+<script type="application/json" id="results">@RESULTS@</script>
+<script>
+/*SCRIPT*/
+</script>
+</body></html>

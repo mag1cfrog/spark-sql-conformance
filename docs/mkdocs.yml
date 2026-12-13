@@ -48,6 +48,7 @@ nav:
       - Rust sessions and Arrow: sessions.md
       - Other languages: adapters.md
       - JSON protocol: protocol.md
+  - Leaderboard: leaderboard.html
   - Results:
       - Choose a profile: profiles.md
       - Read a report: reports.md

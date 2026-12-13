@@ -7,3 +7,4 @@ metastore_db/
 derby.log
 /docs/.site/
 /docs/public/sample-report.html
+/docs/public/leaderboard.html

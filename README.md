@@ -1,5 +1,6 @@
 # Spark SQL Conformance
 
+[![Leaderboard](https://img.shields.io/badge/Leaderboard-5347d9?style=flat-square)](https://mag1cfrog.github.io/spark-sql-conformance/leaderboard.html)
 [![User guide](https://img.shields.io/badge/User_guide-08685b?style=flat-square)](https://mag1cfrog.github.io/spark-sql-conformance/)
 [![Rust API](https://img.shields.io/badge/Rust_API-345068?style=flat-square)](https://docs.rs/spark-sql-conformance/)
 [![crates.io](https://img.shields.io/badge/crates.io-ea7233?style=flat-square)](https://crates.io/crates/spark-sql-conformance)

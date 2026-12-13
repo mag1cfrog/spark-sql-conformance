@@ -1,0 +1,120 @@
+[
+  {
+    "id": "spark42",
+    "priority": "P0",
+    "engine": "Apache Spark",
+    "version": "4.2.0",
+    "role": "reference",
+    "adapter": "run_pyspark.py",
+    "modes": [
+      "sql"
+    ]
+  },
+  {
+    "id": "sail",
+    "priority": "P0",
+    "engine": "Sail",
+    "version": "0.8.0",
+    "role": "engine",
+    "adapter": "sail_test.py",
+    "modes": [
+      "sql",
+      "arrow"
+    ]
+  },
+  {
+    "id": "dar",
+    "priority": "P0",
+    "engine": "Delta Arrow Reader",
+    "version": "staging b6a240d84",
+    "role": "engine",
+    "adapter": "dar/src/bin/{mode}.rs",
+    "modes": [
+      "sql",
+      "arrow"
+    ]
+  },
+  {
+    "id": "dar-release",
+    "priority": "P0",
+    "engine": "Delta Arrow Reader",
+    "version": "0.9.2",
+    "role": "engine",
+    "adapter": "dar_release.py",
+    "modes": [
+      "sql",
+      "arrow"
+    ]
+  },
+  {
+    "id": "datafusion-spark-56.1",
+    "priority": "P0",
+    "engine": "Apache DataFusion Spark",
+    "version": "56.1.0 + DataFusion 56.0.0",
+    "role": "engine",
+    "adapter": "datafusion-spark-56.1/src/bin/{mode}.rs",
+    "modes": [
+      "sql",
+      "arrow"
+    ]
+  },
+  {
+    "id": "datafusion",
+    "priority": "P0",
+    "engine": "Apache DataFusion",
+    "version": "56.0.0",
+    "role": "control",
+    "adapter": "datafusion/src/bin/{mode}.rs",
+    "modes": [
+      "sql",
+      "arrow"
+    ]
+  },
+  {
+    "id": "duckdb",
+    "priority": "P1",
+    "engine": "DuckDB",
+    "version": "2.0.1",
+    "role": "control",
+    "adapter": "duck_test.py",
+    "modes": [
+      "sql",
+      "arrow"
+    ]
+  },
+  {
+    "id": "sqlglot",
+    "priority": "P1",
+    "engine": "SQLGlot + DuckDB",
+    "version": "30.40.0 + 2.0.1",
+    "role": "translation",
+    "adapter": "sqlglot_test.py",
+    "modes": [
+      "sql",
+      "arrow"
+    ]
+  },
+  {
+    "id": "spark-rust",
+    "priority": "P1",
+    "engine": "spark-rust",
+    "version": "0.42.1a4 (alpha)",
+    "role": "engine",
+    "adapter": "spark-rust_test.py",
+    "modes": [
+      "sql",
+      "arrow"
+    ]
+  },
+  {
+    "id": "spark-3.5",
+    "priority": "P1",
+    "engine": "Apache Spark",
+    "version": "3.5.10",
+    "role": "version",
+    "adapter": "other_spark.py",
+    "modes": [
+      "sql"
+    ]
+  }
+]
