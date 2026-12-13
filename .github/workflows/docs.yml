@@ -5,7 +5,7 @@ on:
     paths: &docs
       - docs/**
       - leaderboard/**
-      - fixtures/*.json
+      - fixtures/**/*.json
       - README.md
       - .github/workflows/docs.yml
       - .github/actions/rust/**

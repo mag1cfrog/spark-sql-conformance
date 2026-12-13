@@ -14,6 +14,46 @@ fn batch() -> RecordBatch {
 }
 
 #[test]
+fn nonfinite_floats_use_the_same_spark_spelling_with_or_without_ipc()
+-> Result<(), Box<dyn std::error::Error>> {
+    use arrow_array::{Float32Array, Float64Array};
+    let values = [
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(f64::NEG_INFINITY),
+        None,
+    ];
+    let single: ArrayRef = Arc::new(Float32Array::from_iter(values.map(|v| v.map(|n| n as f32))));
+    let double: ArrayRef = Arc::new(Float64Array::from_iter(values));
+    let batch = RecordBatch::try_from_iter([("f", single), ("d", double)])?;
+    let ipc = || arrow_result!(arrow_ipc, batch.schema(), [&batch]);
+
+    let text = Outcome::<QueryResult>::from_batch(&batch)?;
+    assert_eq!(text, ipc()?.into_outcome()?);
+    assert_eq!(
+        json!(text)["result"]["rows"],
+        json!([
+            ["NaN", "NaN"],
+            ["Infinity", "Infinity"],
+            ["-Infinity", "-Infinity"],
+            [null, null]
+        ])
+    );
+    let typed = Outcome::<TypedRows>::from_batch(&batch)?;
+    assert_eq!(typed, ipc()?.into_outcome()?);
+    assert_eq!(
+        json!(typed)["result"]["rows"],
+        json!([
+            ["nan", "nan"],
+            ["inf", "inf"],
+            ["-inf", "-inf"],
+            [null, null]
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn one_stream_supplies_both_suite_formats() {
     let batch = batch();
     let mut writer = StreamWriter::try_new(Vec::new(), batch.schema_ref()).unwrap();
@@ -175,6 +215,42 @@ fn timestamps_keep_negative_fractions_and_submicrosecond_values()
     assert_eq!(
         query.rows[0][2].as_deref(),
         Some("1969-12-31 23:59:59.999999999")
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_time9_matches_inference_only_for_nanosecond_storage()
+-> Result<(), Box<dyn std::error::Error>> {
+    use arrow_array::Time64NanosecondArray;
+    use arrow_schema::TimeUnit;
+    let times = Time64NanosecondArray::from(vec![Some(1_123_456_789), None]);
+    let batch = RecordBatch::try_from_iter([("t", Arc::new(times) as ArrayRef)])?;
+    let ipc = || arrow_result!(arrow_ipc, batch.schema(), [&batch]);
+    let inferred = ipc()?.into_sql_result()?;
+    let declared = ipc()?.with_types([json!("time(9)")]).into_sql_result()?;
+    assert_eq!(declared, inferred);
+    assert_eq!(
+        json!(QueryResult::try_from(declared)?.rows),
+        json!([["00:00:01.123456789"], [null]])
+    );
+    assert!(
+        ipc()?
+            .with_types([json!("time(6)")])
+            .into_sql_result()
+            .is_err()
+    );
+    let schema = Schema::new(vec![Field::new(
+        "t",
+        DataType::Time64(TimeUnit::Microsecond),
+        true,
+    )]);
+    let empty = arrow_result!(arrow_ipc, schema, Vec::<RecordBatch>::new())?;
+    assert!(
+        empty
+            .with_types([json!("time(9)")])
+            .into_sql_result()
+            .is_err()
     );
     Ok(())
 }

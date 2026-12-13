@@ -25,6 +25,9 @@ pub struct RowComparison {
     pub data_passed: usize,
     pub schema_passed: usize,
     pub column_names_only: usize,
+    /// Data passes that would fail with exact floating-point comparison.
+    #[serde(skip_serializing_if = "crate::report::zero")]
+    pub within_tolerance: usize,
 }
 
 impl RowComparison {
@@ -36,6 +39,7 @@ impl RowComparison {
             result.data_passed += c.data_passed;
             result.schema_passed += c.schema_passed;
             result.column_names_only += c.column_names_only;
+            result.within_tolerance += c.within_tolerance;
         }
         result
     }
@@ -89,21 +93,40 @@ impl Coverage {
 
             // Strict comparison stops at the first schema difference. Recheck
             // rows before crediting a renamed column, including empty results.
+            let tolerance = report.float_tolerance();
+            let matches = |profile: Profile| {
+                actual.is_some_and(|o| {
+                    E::difference_with(
+                        case,
+                        &o.outcome,
+                        o.window_us,
+                        profile.with_float_tolerance(tolerance),
+                    )
+                    .is_none()
+                })
+            };
             let names_only = !error
-                && actual.is_some_and(|o| match (report.profile(), failure) {
-                    (Profile::Data, None) => !E::agrees(case, &o.outcome, o.window_us),
+                && actual.is_some()
+                && match (report.profile(), failure) {
+                    (Profile::Data, None) => !matches(Profile::Schema),
                     (Profile::Full | Profile::Schema, Some(f))
                         if f.kind == FailureKind::TypeMismatch =>
                     {
-                        E::data_difference(case, &o.outcome, o.window_us).is_none()
+                        matches(Profile::Data)
                     }
                     _ => false,
-                });
+                };
+            let within_tolerance = !tolerance.is_exact()
+                && !error
+                && (failure.is_none() || names_only)
+                && actual
+                    .is_some_and(|o| E::data_difference(case, &o.outcome, o.window_us).is_some());
             if !error {
                 rows.total += 1;
                 rows.data_passed += usize::from(failure.is_none() || names_only);
                 rows.schema_passed += usize::from(failure.is_none() && !names_only);
                 rows.column_names_only += usize::from(names_only);
+                rows.within_tolerance += usize::from(within_tolerance);
             }
             if !retain_details {
                 continue;
@@ -113,12 +136,16 @@ impl Coverage {
             let observed = actual
                 .map(|o| serde_json::to_string_pretty(&o.outcome))
                 .transpose()?;
-            details.push(json!({
+            let mut detail = json!({
                 "id": case.id, "ansi": case.ansi, "sql": case.sql, "views": case.views,
                 "expected": expected, "actual": observed, "expected_error": error,
                 "window_us": actual.and_then(|o| o.window_us),
                 "column_names_only": names_only, "failure": failure,
-            }));
+            });
+            if within_tolerance {
+                detail["within_tolerance"] = json!(true);
+            }
+            details.push(detail);
         }
         Ok((result, rows, details))
     }

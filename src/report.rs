@@ -6,7 +6,7 @@ use std::fmt;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{Case, Expectation, Outcome, Profile};
+use crate::{Case, Comparison, Expectation, FloatTolerance, Outcome, Profile};
 
 /// Each failed case contributes to exactly one category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -67,7 +67,7 @@ pub struct Summary {
     pub compatibility_percent: Option<f64>,
 }
 
-fn zero(count: &usize) -> bool {
+pub(crate) fn zero(count: &usize) -> bool {
     *count == 0
 }
 
@@ -119,7 +119,7 @@ impl Summary {
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
 pub struct Report {
-    profile: Profile,
+    comparison: Comparison,
     total: usize,
     failures: Vec<Failure>,
 }
@@ -128,13 +128,17 @@ impl<'de> Deserialize<'de> for Report {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct View {
+            // Flattening buffers decimals as maps with serde_json/arbitrary_precision.
             #[serde(default)]
             profile: Profile,
+            #[serde(default)]
+            float_tolerance: FloatTolerance,
             summary: Summary,
             failures: Vec<Failure>,
         }
         let View {
             profile,
+            float_tolerance,
             summary,
             failures,
         } = View::deserialize(deserializer)?;
@@ -152,7 +156,7 @@ impl<'de> Deserialize<'de> for Report {
             }
         }
         let report = Self {
-            profile,
+            comparison: profile.with_float_tolerance(float_tolerance),
             total,
             failures,
         };
@@ -167,12 +171,13 @@ impl Serialize for Report {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct View<'a> {
-            profile: Profile,
+            #[serde(flatten)]
+            comparison: Comparison,
             summary: Summary,
             failures: &'a [Failure],
         }
         View {
-            profile: self.profile,
+            comparison: self.comparison,
             summary: self.summary(),
             failures: self.failures(),
         }
@@ -181,9 +186,9 @@ impl Serialize for Report {
 }
 
 impl Report {
-    pub(crate) fn new(profile: Profile, total: usize) -> Self {
+    pub(crate) fn new(comparison: Comparison, total: usize) -> Self {
         Self {
-            profile,
+            comparison,
             total,
             failures: Vec::new(),
         }
@@ -191,7 +196,11 @@ impl Report {
 
     /// The selection and comparison rules used to produce this report.
     pub fn profile(&self) -> Profile {
-        self.profile
+        self.comparison.profile
+    }
+
+    pub fn float_tolerance(&self) -> FloatTolerance {
+        self.comparison.float_tolerance
     }
 
     pub fn total(&self) -> usize {
@@ -221,14 +230,9 @@ impl Report {
         actual: Option<&Outcome<E::Output>>,
         window_us: Option<[u64; 2]>,
     ) {
-        let compare = if self.profile == Profile::Data {
-            E::data_difference
-        } else {
-            E::difference
-        };
         let (kind, reason) = match actual {
             None => (FailureKind::RunnerError, "missing result".to_owned()),
-            Some(outcome) => match compare(case, outcome, window_us) {
+            Some(outcome) => match E::difference_with(case, outcome, window_us, self.comparison) {
                 None => return,
                 Some(difference) => difference,
             },

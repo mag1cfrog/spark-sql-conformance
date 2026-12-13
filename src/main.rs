@@ -22,9 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use spark_sql_conformance::{
-    Case, Expectation, FailureKind, InputMode, Observation, Outcome, Profile, REPORT_VERSION,
-    RunReport, SqlDiagnostic, SqlResult, Suite, SuiteReport, apache_queries, documented_examples,
-    leading_sql_condition, registered_queries, regression_queries,
+    Case, Expectation, FailureKind, FloatTolerance, InputMode, Observation, Outcome, Profile,
+    REPORT_VERSION, RunReport, SparkVersion, SqlDiagnostic, SqlResult, Suite, SuiteReport,
+    leading_sql_condition,
 };
 
 enum Executor {
@@ -73,8 +73,10 @@ enum Format {
 
 #[derive(Default)]
 struct Options {
+    version: SparkVersion,
     inputs: InputMode,
     profile: Profile,
+    tolerance: FloatTolerance,
     format: Format,
     id: Option<String>,
     ansi: Option<bool>,
@@ -223,8 +225,9 @@ where
     if suite.cases.is_empty() {
         return Ok(None);
     }
+    let comparison = options.profile.with_float_tolerance(options.tolerance);
     if let Some(previous) = baseline {
-        let suite_sha256 = options.inputs.suite_sha256(&suite, options.profile)?;
+        let suite_sha256 = options.inputs.suite_sha256(&suite, comparison)?;
         previous.check(name, &suite, &suite_sha256)?;
     }
     let request = options.inputs.request(&suite, name)?;
@@ -258,7 +261,7 @@ where
     let mut report = check(
         name,
         suite,
-        options.profile,
+        comparison,
         options.inputs,
         &observations,
         window,
@@ -267,14 +270,24 @@ where
     Ok(Some(report))
 }
 
-const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
+fn usage() -> String {
+    let versions = SparkVersion::ALL
+        .iter()
+        .map(SparkVersion::to_string)
+        .collect::<Vec<_>>()
+        .join("|");
+    let default = SparkVersion::default();
+    format!("usage: spark-sql-conformance reference [OPTIONS]
        spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
        spark-sql-conformance --python-helper > spark_sql_conformance.py
        spark-sql-conformance [OPTIONS] PROGRAM [ARGS...]
 
   --suite registered|documented|apache|regressions|all    Both commands default to all
+  --spark-version VERSION                      {versions}. Default {default}.
   --profile data|schema|full                   Default full. Data ignores top-level names.
                                                Data and schema skip expected SQL errors.
+  --float-atol N                               Absolute float tolerance for run. Default 0.
+  --float-rtol N                               Relative to the Spark value. Default 0.
   --inputs sql|arrow                           Default sql. Arrow requires --features arrow.
   --case ID                                    Exact case ID
   --ansi true|false                            Select one ANSI setting
@@ -282,7 +295,20 @@ const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
   --format text|json|html                      Default is text
 
 The reference command runs the bundled PySpark adapter with uv and Java.
-Omitting run keeps the original registered default. Program arguments pass through unchanged.";
+Omitting run keeps the original registered default. Program arguments pass through unchanged.")
+}
+
+fn parse_float_bound(arg: Option<OsString>) -> Result<f64, &'static str> {
+    let invalid = "expected a number for --float-atol or --float-rtol";
+    let raw = arg.as_ref().and_then(|s| s.to_str()).ok_or(invalid)?;
+    let value = raw.parse::<f64>().map_err(|_| invalid)?;
+    // A nonzero literal rounded to zero would silently select an exact baseline.
+    let significand = raw.split_once(['e', 'E']).map_or(raw, |(s, _)| s);
+    if value == 0.0 && significand.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+        return Err("float tolerance underflow: a nonzero value rounded to zero");
+    }
+    Ok(value)
+}
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
@@ -315,6 +341,15 @@ fn main() -> ExitCode {
         } else if arg == "--suite" {
             args.next();
             selection = args.next().unwrap_or_default();
+        } else if arg == "--spark-version" {
+            args.next();
+            let Some(raw) = args.next().and_then(|v| v.into_string().ok()) else {
+                return usage_error("expected --spark-version VERSION");
+            };
+            options.version = match raw.parse() {
+                Ok(version) => version,
+                Err(error) => return usage_error(&format!("{error}")),
+            };
         } else if arg == "--profile" {
             args.next();
             options.profile = match args.next().as_deref().and_then(|s| s.to_str()) {
@@ -322,6 +357,25 @@ fn main() -> ExitCode {
                 Some("schema") => Profile::Schema,
                 Some("full") => Profile::Full,
                 _ => return usage_error("expected --profile data, schema or full"),
+            };
+        } else if arg == "--float-atol" || arg == "--float-rtol" {
+            if reference {
+                return usage_error("reference always compares floats exactly");
+            }
+            let absolute = arg == "--float-atol";
+            args.next();
+            let value = match parse_float_bound(args.next()) {
+                Ok(value) => value,
+                Err(message) => return usage_error(message),
+            };
+            let tolerance = if absolute {
+                FloatTolerance::new(value, options.tolerance.relative())
+            } else {
+                FloatTolerance::new(options.tolerance.absolute(), value)
+            };
+            options.tolerance = match tolerance {
+                Ok(tolerance) => tolerance,
+                Err(e) => return usage_error(&e.to_string()),
             };
         } else if arg == "--inputs" {
             args.next();
@@ -390,7 +444,7 @@ fn main() -> ExitCode {
                 _ => return usage_error("expected --format text, json or html"),
             }
         } else if arg == "--help" || arg == "-h" {
-            println!("{USAGE}");
+            println!("{}", usage());
             return ExitCode::SUCCESS;
         } else if arg.as_encoded_bytes().starts_with(b"-") {
             return usage_error(&format!("unknown option {}", arg.to_string_lossy()));
@@ -434,7 +488,15 @@ fn main() -> ExitCode {
     let profile = options.profile;
     let baseline = match baseline_path
         .as_deref()
-        .map(|path| Baseline::load(path, profile, options.inputs))
+        .map(|path| {
+            Baseline::load(
+                path,
+                profile,
+                options.inputs,
+                options.version,
+                options.tolerance,
+            )
+        })
         .transpose()
     {
         Ok(baseline) => baseline,
@@ -517,7 +579,7 @@ fn run_error(message: &str, json: bool) -> ExitCode {
 }
 
 fn usage_error(message: &str) -> ExitCode {
-    eprintln!("{message}\n{USAGE}");
+    eprintln!("{message}\n{}", usage());
     ExitCode::from(2)
 }
 
@@ -527,11 +589,30 @@ fn run_suite(
     options: &Options,
     baseline: Option<&Baseline>,
 ) -> Result<Option<SuiteReport>, Box<dyn Error>> {
+    let version = options.version;
     match name {
-        "registered" => run(executor, name, registered_queries()?, options, baseline),
-        "documented" => run(executor, name, documented_examples()?, options, baseline),
-        "apache" => run(executor, name, apache_queries()?, options, baseline),
-        "regressions" => run(executor, name, regression_queries()?, options, baseline),
+        "registered" => run(
+            executor,
+            name,
+            version.registered_queries()?,
+            options,
+            baseline,
+        ),
+        "documented" => run(
+            executor,
+            name,
+            version.documented_examples()?,
+            options,
+            baseline,
+        ),
+        "apache" => run(executor, name, version.apache_queries()?, options, baseline),
+        "regressions" => run(
+            executor,
+            name,
+            version.regression_queries()?,
+            options,
+            baseline,
+        ),
         _ => Err("unknown suite".into()),
     }
 }
@@ -540,7 +621,9 @@ fn run_suite(
 mod tests {
     use super::*;
     use serde_json::Value;
-    use spark_sql_conformance::suite_sha256;
+    use spark_sql_conformance::{
+        apache_queries, documented_examples, registered_queries, regression_queries, suite_sha256,
+    };
 
     fn request<T>(suite: &Suite<T>, name: &str) -> Value {
         InputMode::Sql.request(suite, name).unwrap()
@@ -548,14 +631,17 @@ mod tests {
 
     #[test]
     fn reference_embeds_the_same_adapter_and_pins_the_requested_version() {
-        let command = Executor::Reference.command("4.2.0");
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(command.get_program(), "uv");
-        assert!(args.iter().any(|a| *a == "pyspark==4.2.0"));
-        assert!(
-            args.last()
-                .is_some_and(|a| *a == include_str!("../adapters/run_pyspark.py"))
-        );
+        for &version in SparkVersion::ALL {
+            let command = Executor::Reference.command(version.as_str());
+            let args: Vec<_> = command.get_args().collect();
+            assert_eq!(command.get_program(), "uv");
+            let package = format!("pyspark=={version}");
+            assert!(args.iter().any(|a| *a == package.as_str()));
+            assert!(
+                args.last()
+                    .is_some_and(|a| *a == include_str!("../adapters/run_pyspark.py"))
+            );
+        }
     }
 
     #[test]

@@ -6,8 +6,6 @@
 import json
 from pathlib import Path
 
-from pyspark.sql import SparkSession
-
 
 # The input queries check all nine customers and the three active IDs.
 CUSTOMERS = """
@@ -79,6 +77,8 @@ QUERIES = {
 
 
 def main():
+    from pyspark.sql import SparkSession
+
     spark = (SparkSession.builder.master("local[1]")
              .config("spark.ui.enabled", "false")
              .config("spark.sql.shuffle.partitions", "1")
@@ -100,7 +100,7 @@ def main():
                           for field in frame.schema]
                 cases.append(dict(id=name, ansi=ansi, sql=sql, schema=schema, rows=rows))
         output = dict(spark_version=spark.version, timezone="UTC", tables=tables, cases=cases)
-        path = Path(__file__).with_name("registered-queries.json")
+        path = Path(__file__).resolve().parent / "references" / "4.2.0" / "registered-queries.json"
         path.write_text(json.dumps(output, indent=2) + "\n")
     finally:
         spark.stop()

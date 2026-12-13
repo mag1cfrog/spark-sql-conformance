@@ -4,6 +4,10 @@ A golden file records the output Spark expects for a SQL test script.
 The importer pairs each query with its recorded answer. The
 [coverage table](suites.md) counts queries, including expected errors.
 
+Use [the reference tool](capture.md) to import another Spark release
+or compare two versions. The commands below inspect the bundled
+Spark 4.2.0 selection.
+
 ## Verify the checked-in selection
 
 Set `SPARK_SRC` to a Spark v4.2.0 checkout. Run these commands from the
@@ -35,7 +39,10 @@ cargo run --locked -- reference --suite apache
 The importer checks hashes for the SQL input and golden output, then
 matches each statement in sequence. It selects the Java 21 output for
 `try_aggregates.sql`. A conversion failure stops the batch before writing.
-Review `fixtures/apache-files.txt` and `fixtures/apache.json` together.
+Review `apache-files.txt` and `apache.json` together in
+`fixtures/references/4.2.0/`. If the selection changes, [record and
+verify a candidate](capture.md) to refresh the Arrow inputs and manifest
+before committing the files.
 Without flags the importer rebuilds the current file list. Use `--add`
 with paths relative to `sql-tests/inputs` to add individual eligible files.
 
@@ -78,12 +85,20 @@ The reference session enables the TIME type, so the suite includes
 answers in `timestamp.sql` depend on a non-UTC session, so the inventory
 lists that file as deferred.
 
-Count a file only when the suite includes every query exactly once,
-including queries that should raise errors. A file stays pending when
+Count each selected query once, including queries that should raise
+errors. A file stays pending when
 the importer cannot represent a result yet. Files that need shared test
 tables, per-file configuration changes, other scripts or additional
 commands are examples of deferred work. The inventory measures imports only.
 Use `reference` to check answers against PySpark.
+
+A file can contain a self-contained group of reads followed by writes.
+For example, Spark 4.3.0 adds table writes to the end of `time.sql`.
+The suite includes the first 300 blocks, which define three
+views and run 297 queries. It defers the last nine blocks, including
+the reads that depend on those writes. The `read_only_blocks` boundary
+applies only to the reviewed hash of both source files. If either file
+changes, review the boundary again.
 
 The inventory check exits with code 1 for pending files when you pass
 `--require-complete`. Invalid inputs or a mismatch with the snapshot
@@ -91,5 +106,5 @@ produce exit code 2.
 
 Adding imports updates the counts automatically. Use `--write` in place
 of `--check` only when revising the snapshot. Review the changes to
-`fixtures/apache-inventory.json` for dependencies that the SQL syntax
+`fixtures/references/4.2.0/apache-inventory.json` for dependencies that the SQL syntax
 alone cannot reveal.

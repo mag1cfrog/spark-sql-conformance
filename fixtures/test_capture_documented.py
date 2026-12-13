@@ -9,7 +9,7 @@ from capture_documented import HERE, fixture, request_for
 class DocumentedCapture(unittest.TestCase):
     def test_inputs_reproduce_both_modes_in_the_packaged_fixture(self):
         queries = json.loads((HERE / "documented-queries.json").read_text(encoding="utf-8"))
-        expected = (HERE / "documented.json").read_text(encoding="utf-8")
+        expected = (HERE / "references" / "4.2.0" / "documented.json").read_text(encoding="utf-8")
         observations = [
             {**case, "window_us": [1, 2]} for case in json.loads(expected)["cases"]
         ]

@@ -6,21 +6,29 @@ use arrow_ipc::reader::StreamReader;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use spark_sql_conformance::{
-    ArrowResult, ExecutionError, InputMode, Profile, SparkSuite, SqlResult, apache_queries,
-    arrow_input, documented_examples, registered_queries, regression_queries, suite_sha256,
+    ArrowResult, ExecutionError, InputMode, Profile, SparkSuite, SparkVersion, SqlResult,
+    apache_queries, arrow_input, registered_queries, suite_sha256,
 };
 
 #[test]
 fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Result<()> {
+    for &version in SparkVersion::ALL {
+        check_streams(version)?;
+    }
+    Ok(())
+}
+
+fn check_streams(version: SparkVersion) -> io::Result<()> {
     let batches = [
-        InputMode::Arrow.request(&registered_queries()?, "registered")?,
-        InputMode::Arrow.request(&documented_examples()?, "documented")?,
-        InputMode::Arrow.request(&apache_queries()?, "apache")?,
-        InputMode::Arrow.request(&regression_queries()?, "regressions")?,
+        InputMode::Arrow.request(&version.registered_queries()?, "registered")?,
+        InputMode::Arrow.request(&version.documented_examples()?, "documented")?,
+        InputMode::Arrow.request(&version.apache_queries()?, "apache")?,
+        InputMode::Arrow.request(&version.regression_queries()?, "regressions")?,
     ];
     let mut groups = BTreeMap::new();
     let mut queries = Vec::new();
     for batch in &batches {
+        assert_eq!(batch["spark_version"], version.as_str());
         assert_eq!(batch["input_mode"], "arrow");
         assert_eq!(batch["tables"], json!({}));
         for (id, tables) in batch["arrow_inputs"].as_object().unwrap() {
@@ -67,10 +75,12 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
         row_count += rows;
         empty += usize::from(rows == 0);
     }
-    assert_eq!(
-        (groups.len(), stream_count, row_count, empty),
-        (70, 141, 584, 1)
-    );
+    let (inputs, total, using_tables) = match version {
+        SparkVersion::V4_2 => ((70, 141, 584, 1), 9757, 4688),
+        SparkVersion::V4_3 => ((76, 197, 700, 1), 9802, 4738),
+        _ => panic!("review Arrow inputs for Spark {version}"),
+    };
+    assert_eq!((groups.len(), stream_count, row_count, empty), inputs);
     explicit.sort_unstable();
     assert_eq!(
         explicit,
@@ -89,6 +99,7 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
     let mut last = None;
     let mut cleared = false;
     let report = SparkSuite::all()
+        .with_spark_version(version)
         .with_arrow_inputs()
         .run::<SqlResult>(|case| {
             let query = queries.next().unwrap();
@@ -115,8 +126,8 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
             Err(ExecutionError::unsupported("inspection only"))
         })?;
     assert_eq!(report.input_mode(), InputMode::Arrow);
-    assert_eq!(report.summary().total, 9757);
-    assert_eq!(with_tables, 4688);
+    assert_eq!(report.summary().total, total);
+    assert_eq!(with_tables, using_tables);
     assert!(queries.next().is_none() && cleared);
     Ok(())
 }

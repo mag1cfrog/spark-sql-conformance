@@ -4,13 +4,13 @@ use chrono::{NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::compare::{Difference, columns, rows};
+use crate::compare::{Difference, columns, rows, rows_with};
 use crate::{Case, Expectation, FailureKind, Outcome, Suite};
 
 /// Load the 1,432 documented queries in both ANSI modes. These examples
 /// compare executed types and row multisets. Column labels were not captured.
 pub fn documented_examples() -> serde_json::Result<Suite<Outcome<TypedRows>>> {
-    serde_json::from_str(include_str!("../fixtures/documented.json"))
+    crate::SparkVersion::default().documented_examples()
 }
 
 /// Use Spark JSON types in column order. Keep booleans and integers as JSON
@@ -40,6 +40,7 @@ impl Case<Outcome<TypedRows>> {
         expected: &TypedRows,
         actual: &TypedRows,
         window_us: Option<[u64; 2]>,
+        tolerance: crate::FloatTolerance,
     ) -> Option<Difference> {
         if let Some(diff) = columns(&expected.types, &actual.types) {
             return Some(diff);
@@ -91,8 +92,26 @@ impl Case<Outcome<TypedRows>> {
                     self.id.as_str(),
                     "aggregate.aggregate.collect_set/01" | "window.window.collect_set/01"
                 );
-                rows(&canonical_rows(expected, set), &canonical_rows(actual, set))
-                    .map(|(kind, reason)| (kind, format!("after sorting, {reason}")))
+                let a = canonical_rows(expected, set);
+                let b = canonical_rows(actual, set);
+                let floats = expected
+                    .types
+                    .iter()
+                    .any(|ty| ty == "float" || ty == "double");
+                rows_with(&a, &b, floats && !tolerance.is_exact(), |j, x, y| {
+                    if tolerance.is_exact() {
+                        return false;
+                    }
+                    match (
+                        expected.types.get(j).and_then(Value::as_str),
+                        x.as_str(),
+                        y.as_str(),
+                    ) {
+                        (Some(ty), Some(x), Some(y)) => tolerance.typed(ty, x, y),
+                        _ => false,
+                    }
+                })
+                .map(|(kind, reason)| (kind, format!("after sorting, {reason}")))
             }
         }
     }

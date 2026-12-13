@@ -556,17 +556,18 @@ fn duration(us: i64) -> String {
     )
 }
 
-fn float_text(n: f64, single: bool) -> String {
-    if n.is_nan() {
-        return "NaN".into();
+pub(crate) fn nonfinite_float_text(n: f64) -> Option<&'static str> {
+    match n {
+        f64::INFINITY => Some("Infinity"),
+        f64::NEG_INFINITY => Some("-Infinity"),
+        _ if n.is_nan() => Some("NaN"),
+        _ => None,
     }
-    if n.is_infinite() {
-        return if n.is_sign_negative() {
-            "-Infinity"
-        } else {
-            "Infinity"
-        }
-        .into();
+}
+
+fn float_text(n: f64, single: bool) -> String {
+    if let Some(text) = nonfinite_float_text(n) {
+        return text.into();
     }
     if n != 0.0 && !(0.001..1e7).contains(&n.abs()) {
         let s = if single {
@@ -585,7 +586,7 @@ fn float_text(n: f64, single: bool) -> String {
     }
 }
 
-fn float_hex(value: f64) -> String {
+pub(crate) fn float_hex(value: f64) -> String {
     if !value.is_finite() {
         return value.to_string().to_ascii_lowercase();
     }

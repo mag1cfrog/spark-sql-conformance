@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-use spark_sql_conformance::{FailureKind, InputMode, Profile, Suite, Summary};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use spark_sql_conformance::{
+    FailureKind, FloatTolerance, InputMode, Profile, SparkVersion, Suite, Summary,
+};
 
 use super::{REPORT_VERSION, SuiteReport};
 
@@ -14,6 +16,8 @@ pub(super) struct Baseline {
     report_version: u32,
     #[serde(default)]
     profile: Profile,
+    #[serde(default)]
+    float_tolerance: FloatTolerance,
     // An SQL-only build must also recognize a saved Arrow baseline.
     #[serde(default = "default_inputs")]
     input_mode: String,
@@ -26,13 +30,45 @@ fn default_inputs() -> String {
 }
 
 // Baselines only need the identity and the original pass/fail decisions.
-#[derive(Deserialize)]
 struct SavedSuite {
     name: String,
     spark_version: String,
     suite_sha256: String,
-    #[serde(flatten)]
     report: spark_sql_conformance::Report,
+}
+
+impl<'de> Deserialize<'de> for SavedSuite {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Identity {
+            name: String,
+            spark_version: String,
+            suite_sha256: String,
+        }
+        // Read both views from the original JSON. Serde flatten buffers the
+        // report and loses numeric types with serde_json/arbitrary_precision.
+        let raw = <&serde_json::value::RawValue>::deserialize(de)?.get();
+        let id: Identity = serde_json::from_str(raw).map_err(D::Error::custom)?;
+        Ok(Self {
+            name: id.name,
+            spark_version: id.spark_version,
+            suite_sha256: id.suite_sha256,
+            report: serde_json::from_str(raw).map_err(D::Error::custom)?,
+        })
+    }
+}
+
+#[test]
+fn saved_suite_reads_tolerance_and_percentage_from_json() {
+    let suite: SavedSuite = serde_json::from_str(r#"{
+        "name":"apache","spark_version":"4.3.0","suite_sha256":"test",
+        "profile":"data","float_tolerance":{"absolute":0.0,"relative":1e-12},
+        "summary":{"total":1,"passed":1,"compatibility_percent":100.0,
+            "value_mismatch":0,"type_mismatch":0,"error_mismatch":0,"unsupported":0,"runner_error":0},
+        "failures":[]
+    }"#).unwrap();
+    assert_eq!(suite.report.profile(), Profile::Data);
+    assert_eq!(suite.report.float_tolerance().relative(), 1e-12);
 }
 
 impl Baseline {
@@ -40,6 +76,8 @@ impl Baseline {
         path: &Path,
         profile: Profile,
         input_mode: InputMode,
+        version: SparkVersion,
+        tolerance: FloatTolerance,
     ) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let saved: Self =
@@ -62,9 +100,27 @@ impl Baseline {
                 saved.profile
             ));
         }
+        if saved.float_tolerance != tolerance {
+            return Err(format!(
+                "baseline uses float tolerance {}, requested {tolerance}",
+                saved.float_tolerance
+            ));
+        }
         let mut names = BTreeSet::new();
         let mut total = 0usize;
         for s in &saved.suites {
+            if s.spark_version != version.as_str() {
+                return Err(format!(
+                    "baseline suite {} uses Spark {}, requested {version}",
+                    s.name, s.spark_version
+                ));
+            }
+            if s.report.float_tolerance() != tolerance {
+                return Err(format!(
+                    "inconsistent float tolerance in baseline suite {}",
+                    s.name
+                ));
+            }
             if s.report.profile() != profile {
                 return Err(format!("inconsistent profile in baseline suite {}", s.name));
             }

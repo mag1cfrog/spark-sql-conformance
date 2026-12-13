@@ -1,6 +1,6 @@
 # Test a SQL engine from Rust
 
-Compare your engine's results with Apache Spark 4.2.0 in a Rust test.
+Compare your engine's results with Apache Spark in a Rust test.
 The crate includes the SQL, input tables and answers. Your engine runs
 the queries. To try a complete test first, [run one query with SQLite
 and Arrow](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
@@ -48,6 +48,11 @@ async fn check(session: &mut impl Session) -> io::Result<()> {
     Ok(())
 }
 ```
+
+The default reference is Spark 4.2.0. For Spark 4.3.0, import
+`SparkVersion` and call `.with_spark_version(SparkVersion::V4_3)` on
+the suite. Use `SparkVersion::ALL` to run a separate check for each
+bundled release.
 
 Call `check(&mut session).await?` from your test. The runner returns a
 report even when every query fails. The helper saves both files before
@@ -97,6 +102,26 @@ blocked process or recover from a native abort, use the
 
 To reproduce one failure, add `.with_case("empty_rollup").with_ansi(true)`
 before `run_async`. An empty selection returns an error.
+
+## Allow floating-point rounding
+
+The default comparison is exact. To allow small differences in finite
+`FLOAT` and `DOUBLE` columns, set an absolute and a relative bound. This
+example uses only the relative bound.
+
+```rust
+use spark_sql_conformance::{FloatTolerance, Profile, SparkSuite};
+
+let bounds = FloatTolerance::new(0.0, 1e-12)?;
+let suite = SparkSuite::all()
+    .with_profile(Profile::Data)
+    .with_float_tolerance(bounds);
+# Ok::<(), std::io::Error>(())
+```
+
+For a low-level `Suite` or `SuiteReport::check`, pass
+`Profile::Data.with_float_tolerance(bounds)` in place of `Profile::Data`.
+See [how the bounds work](https://mag1cfrog.github.io/spark-sql-conformance/profiles/#check-floating-point-differences).
 
 ## Load input tables from Arrow
 

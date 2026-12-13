@@ -144,8 +144,10 @@ class GoldenImport(unittest.TestCase):
             shutil.copyfile(Path(__file__).with_name("apache_golden.py"), root / "apache_golden.py")
             for directory in ("inputs", "results"):
                 (root / directory).mkdir()
-            selection = root / "apache-files.txt"
-            fixture = root / "apache.json"
+            output = root / "references" / "4.2.0"
+            output.mkdir(parents=True)
+            selection = output / "apache-files.txt"
+            fixture = output / "apache.json"
             selection.write_text("one.sql\n", encoding="utf-8")
             files = {}
             for name, value, typ in [("one", "1", "int"), ("two", "2", "int"), ("bad", "3", "unknown")]:
@@ -156,7 +158,7 @@ class GoldenImport(unittest.TestCase):
                 (root / "results" / f"{name}.sql.out").write_text(golden, encoding="utf-8")
                 files[name + ".sql"] = {"group": "standalone", "blocks": 1, "expected_errors": 0,
                                         "sha256": source_digest(source, golden)}
-            (root / "apache-inventory.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+            (output / "apache-inventory.json").write_text(json.dumps({"files": files}), encoding="utf-8")
 
             def run(*args, code=0):
                 p = subprocess.run([sys.executable, "-B", script, root, *args], capture_output=True, text=True)

@@ -1,41 +1,90 @@
-# Rebuild PySpark answers
+# Record a Spark reference
 
-Run these commands from the repository root with Python 3.10 or later,
-`uv` and Java 21. The registered query script updates its fixture in place.
-The documented example script writes to a path you choose so you can
-review the results before replacing the snapshot.
+Run these commands from the repository root with Git, Python 3.10 or
+later, `uv`, Java 21 and Cargo. You can record a Spark release before
+adding it to the Rust library. You do not need an engine checkout.
 
-```sh
-uv run --script fixtures/capture_registered_queries.py
-git diff -- fixtures/registered-queries.json
-mkdir -p target
-python3 fixtures/capture_documented.py target/documented.json
-diff -u fixtures/documented.json target/documented.json
-```
-
-`fixtures/documented-queries.json` contains the 1,432 example IDs and SQL
-statements. The capture script runs each statement with ANSI off and on.
-Expect 12 clock values to change on each run. Keep the original samples
-when only the clock changed, since replacing them changes the baseline
-hash. To check the live values against the execution time of each query,
-run `cargo run --locked -- reference --suite documented`.
-
-Run the [registered and documented suites](cli.md) before accepting a
-change. The [Apache suite](apache.md) uses Spark's checked-in golden files.
-
-## Rebuild Arrow inputs
-
-After changing a view definition, regenerate its [Arrow inputs](protocol.md#arrow-inputs).
-`uv` installs the PySpark and PyArrow dependencies listed in the script.
-The script runs only the queries that define input views, in dependency
-order.
+## Check a bundled release
 
 ```sh
-uv run --script fixtures/capture_arrow_inputs.py
-git diff -- fixtures/arrow-inputs.json
-uv run --script fixtures/capture_arrow_inputs.py --check
+python3 fixtures/reference.py diff 4.2.0 4.3.0
+python3 fixtures/reference.py verify 4.3.0 > verified.json
 ```
 
-Each group key covers the Spark version, time zone, ANSI setting and
-ordered view names and SQL. CI rebuilds the streams and compares the
-bytes. Review the new inputs before updating any Arrow baselines.
+`diff` reads local files. `verify` checks the file hashes, rebuilds the
+Apache selection and Arrow inputs, then runs the CLI against PySpark.
+CI reads `fixtures/references/*/manifest.json` to run this check for
+each bundled release. Changes to reference data also trigger a separate
+Java run of the Apache suite, as do weekly and pre-release checks.
+
+## Record and verify a candidate
+
+```sh
+python3 fixtures/reference.py capture 4.3.0
+python3 fixtures/reference.py diff 4.2.0 target/references/4.3.0
+python3 fixtures/reference.py verify target/references/4.3.0 > target/verified.json
+```
+
+Use an exact release number for a **bundled** reference and a directory
+path for a **candidate**. The last command writes a full JSON report.
+Check its exit code before relying on the report. A failed source check
+or an invalid input can stop verification before the report exists.
+
+`capture` fetches the matching Apache Spark tag and caches a sparse
+checkout in `target/spark-src/`. To reuse a clean Spark checkout, pass
+`--spark-src PATH` to both `capture` and `verify`. The tool checks the
+commit and looks for local changes to the SQL tests.
+
+The tool runs Spark locally. Review new SQL and the upstream tag before
+executing a release you have not checked before. The first run needs
+network access for Git, PySpark and PyArrow.
+
+Each capture writes to a new directory. To repeat it without replacing
+your first candidate, use `capture 4.3.0 --out target/second-run`.
+A failed capture leaves no partial candidate. The manifest records the
+Spark revision, the PyArrow version and a SHA-256 digest for each file.
+
+## Review the changes
+
+```sh
+python3 fixtures/reference.py diff 4.2.0 target/references/4.3.0 \
+  --format json > target/changes.json
+```
+
+The report matches queries within each suite by SQL, ANSI mode and
+input definitions. If a query occurs several times, it matches identical
+answers first. A changed answer can mean different rows, types, column
+names, error conditions or ordering rules. Added and removed counts
+describe the selection in each reference.
+
+Look at `reused_ids` before investigating a change by case ID. Spark
+numbers statements within each file. Inserting a statement can give
+an existing ID to a different query. The `apache_files` section shows
+which files entered or left the selection and how the other version
+classified them.
+
+## What the commands check
+
+- Registered queries come from `capture_registered_queries.py`. The
+  documented examples and regression SQL live in
+  `fixtures/documented-queries.json` and `fixtures/regression-queries.json`.
+  The tool runs both ANSI settings and records fresh answers. It keeps
+  the ordering rules for regressions. Adding a new Spark release does
+  not automatically add examples for new functions.
+- [Apache tests](apache.md) use the matching upstream SQL and golden
+  answers. The importer checks source hashes, statement order and every
+  selected output. It preserves each release's existing file order.
+- The tool rebuilds [Arrow inputs](protocol.md#arrow-inputs) from view
+  definitions and checks the bytes again during verification.
+- For clock queries, the tool checks each live value against its
+  execution window. When the SQL, ANSI setting and result types match,
+  it keeps the bundled sample so the clock alone cannot change a baseline.
+
+`verify` checks the candidate against the source inputs, regenerates
+the golden selection and runs every query through PySpark again. The
+Rust library scores the new observations. A successful capture alone
+does not establish that the answers reproduce.
+
+Review the differences before bundling a candidate. These commands leave
+the library's default release, the checked-in data and the leaderboard
+unchanged.

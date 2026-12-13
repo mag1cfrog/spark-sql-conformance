@@ -483,6 +483,7 @@ fn time_precision_is_checked_without_truncating_data() -> TestResult {
         convert(86_399_999_999_000, "time(6)")?.rows[0][0],
         "23:59:59.999999"
     );
+    assert_eq!(convert(1, "time(9)")?.rows[0][0], "00:00:00.000000001");
     for (ns, ty) in [
         (1, "time(6)"),
         (1_000_000, "time(2)"),
@@ -491,10 +492,9 @@ fn time_precision_is_checked_without_truncating_data() -> TestResult {
     ] {
         assert!(matches!(convert(ns, ty), Err(ArrowError::CastError(_))));
     }
-    assert!(matches!(
-        convert(0, "time(7)"),
-        Err(ArrowError::SchemaError(_))
-    ));
+    for ty in ["time(7)", "time(8)"] {
+        assert!(matches!(convert(0, ty), Err(ArrowError::SchemaError(_))));
+    }
     Ok(())
 }
 

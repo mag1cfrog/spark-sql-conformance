@@ -1,0 +1,43 @@
+# Standalone leaderboard adapter. Put DAR b6a240d847c30a5597c9660ad73c3fb35a4242fc
+# at leaderboard/dar-src. Run cargo test here. For each Spark reference, run
+# cargo run --manifest-path <path> --bin <sql|arrow> -- <spark-version>
+# in a separate output directory.
+[package]
+name = "dar-sql-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+incremental = false
+strip = "symbols"
+
+[dependencies]
+arrow = "=58.4.0"
+delta-arrow-reader-spark-sql = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql" }
+datafusion = { version = "=54.1.0", default-features = false, features = ["sql"] }
+spark-sql-conformance = { path = "../../..", features = ["arrow-variant"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[patch.crates-io]
+arrow-arith = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/arrow-arith" }
+arrow-array = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/arrow-array" }
+arrow-cast = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/arrow-cast" }
+datafusion-datasource = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-datasource" }
+datafusion-common = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-common" }
+datafusion-expr = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-expr" }
+datafusion-functions = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-functions" }
+datafusion-functions-aggregate = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-functions-aggregate" }
+datafusion-functions-nested = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-functions-nested" }
+datafusion-optimizer = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-optimizer" }
+datafusion-physical-expr = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-physical-expr" }
+datafusion-physical-expr-common = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-physical-expr-common" }
+datafusion-physical-optimizer = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-physical-optimizer" }
+datafusion-physical-plan = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-physical-plan" }
+datafusion-spark = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-spark" }
+datafusion-sql = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/datafusion-sql" }
+lexical-parse-float = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/lexical-parse-float" }
+xot = { path = "../../dar-src/crates/delta-arrow-reader-spark-sql/vendor/dependencies/xot" }

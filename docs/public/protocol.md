@@ -112,6 +112,7 @@ You can also use the suite-specific formats for
 ## Arrow results
 
 If your engine returns Arrow tables, [enable Arrow in the CLI](cli.md#use-arrow-inputs-or-results).
+For Spark `VARIANT` buffers, use `--features arrow-variant`. It includes `arrow`.
 You can return an Arrow result with either SQL or Arrow inputs. The
 `--inputs` flag only controls how the adapter receives tables.
 
@@ -175,7 +176,9 @@ queries without an outer `ORDER BY` and regression cases marked
 - Use `byte`, `short`, `integer` and `long` for top-level integer types.
   Use lowercase booleans and preserve decimal scale. For example, both
   `0E-16` and `0.0000000000000000` represent zero at scale 16. The checker
-  compares finite floats at their declared width without a tolerance.
+  compares finite floats at their declared width. The default is exact.
+  [Floating-point bounds](profiles.md#check-floating-point-differences)
+  change the comparison only. Send the original values in either mode.
 - Encode binary as base64 and dates as `YYYY-MM-DD`. Use UTC for timestamps,
   with a space between date and time and six fractional digits when
   microseconds are nonzero.
@@ -217,7 +220,8 @@ the result of `parse_json('null')`. Leave nulls inside JSON arrays and
 objects alone. If the JSON object itself has just one key named
 `$variant`, wrap it once. For example, the object `{"$variant":1}`
 becomes `{"$variant":{"$variant":1}}`. This applies to the shared JSON
-format and documented results. Arrow adapters handle it automatically.
+format and documented results. With [`arrow-variant`](cli.md#use-arrow-inputs-or-results),
+the CLI distinguishes SQL NULL from JSON null in Spark's Arrow buffers.
 
 Keep every digit of a VARIANT number. If your JSON library rounds
 decimals, send the original JSON text in `$variant`, for example

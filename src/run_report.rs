@@ -1,7 +1,8 @@
 //! Build the same scores, baseline identities and HTML for the CLI and Rust.
 
 use crate::{
-    Expectation, InputMode, Observation, Profile, Report, Suite, Summary,
+    Comparison, Expectation, FloatTolerance, InputMode, Observation, Profile, Report, Suite,
+    Summary,
     coverage::{Coverage, RowComparison},
 };
 use serde::Serialize;
@@ -17,8 +18,12 @@ pub const REPORT_VERSION: u32 = 1;
 // affect baseline identity without being sent to the engine.
 pub fn suite_sha256<T: Serialize + Expectation>(
     suite: &Suite<T>,
-    profile: Profile,
+    profile: impl Into<Comparison>,
 ) -> serde_json::Result<String> {
+    let Comparison {
+        profile,
+        float_tolerance,
+    } = profile.into();
     let selected = suite.with_profile(profile);
     let cases = selected
         .cases()
@@ -36,6 +41,9 @@ pub fn suite_sha256<T: Serialize + Expectation>(
     if profile != Profile::Full {
         data = json!([profile, data]);
     }
+    if !float_tolerance.is_exact() {
+        data = json!([float_tolerance, data]);
+    }
     hash_data(data)
 }
 
@@ -51,16 +59,17 @@ impl InputMode {
     pub fn suite_sha256<E: Expectation + Serialize>(
         self,
         suite: &Suite<E>,
-        profile: Profile,
+        profile: impl Into<Comparison>,
     ) -> io::Result<String> {
-        let sql = suite_sha256(suite, profile)?;
+        let comparison = profile.into();
+        let sql = suite_sha256(suite, comparison)?;
         match self {
             Self::Sql => Ok(sql),
             #[cfg(feature = "arrow")]
             Self::Arrow => {
                 let groups = crate::arrow::inputs::selection(
                     suite,
-                    suite.with_profile(profile).cases(),
+                    suite.with_profile(comparison).cases(),
                     |_, _| {},
                 )?;
                 Ok(hash_data(json!([self, sql, groups]))?)
@@ -108,6 +117,8 @@ pub struct RunReport {
     report_version: u32,
     input_mode: InputMode,
     profile: Profile,
+    #[serde(skip_serializing_if = "FloatTolerance::is_exact")]
+    float_tolerance: FloatTolerance,
     summary: Summary,
     coverage: Coverage,
     row_comparison: RowComparison,
@@ -123,6 +134,12 @@ impl RunReport {
         let summary = self.summary();
         println!("Profile: {}", self.profile);
         println!("Inputs: {}", self.input_mode);
+        if !self.float_tolerance.is_exact() {
+            println!(
+                "Float tolerance: {}  Data matches needing tolerance: {}",
+                self.float_tolerance, self.row_comparison.within_tolerance
+            );
+        }
         for suite in &self.suites {
             println!(
                 "{}: {}/{} passed against Spark {}",
@@ -162,7 +179,7 @@ impl RunReport {
         }
     }
 
-    /// Combine collections with the same comparison profile and input mode.
+    /// Combine collections with the same Spark release, profile, float bounds and input mode.
     pub fn from_suites(suites: Vec<SuiteReport>) -> io::Result<Self> {
         let first = suites.first().ok_or_else(|| {
             io::Error::new(
@@ -171,9 +188,22 @@ impl RunReport {
             )
         })?;
         let profile = first.report.profile();
+        let float_tolerance = first.report.float_tolerance();
         let input_mode = first.input_mode;
         let mut seen = std::collections::BTreeSet::new();
         for s in &suites {
+            if s.spark_version != first.spark_version {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "all collections must use the same Spark version",
+                ));
+            }
+            if s.report.float_tolerance() != float_tolerance {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "all collections must use the same float tolerance",
+                ));
+            }
             if s.input_mode != input_mode {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -191,6 +221,7 @@ impl RunReport {
             report_version: REPORT_VERSION,
             input_mode,
             profile,
+            float_tolerance,
             summary: Summary::from_reports(suites.iter().map(|s| &s.report)),
             coverage: Coverage::combine(&suites),
             row_comparison: RowComparison::combine(&suites),
@@ -199,11 +230,18 @@ impl RunReport {
         })
     }
 
+    /// Exact Spark release used by every collection in this run.
+    pub fn spark_version(&self) -> &str {
+        &self.suites[0].spark_version
+    }
     pub fn summary(&self) -> &Summary {
         &self.summary
     }
     pub fn profile(&self) -> Profile {
         self.profile
+    }
+    pub fn float_tolerance(&self) -> FloatTolerance {
+        self.float_tolerance
     }
     pub fn input_mode(&self) -> InputMode {
         self.input_mode
@@ -248,7 +286,7 @@ impl SuiteReport {
     pub fn check<E: Expectation + Serialize>(
         name: &str,
         suite: Suite<E>,
-        profile: Profile,
+        profile: impl Into<Comparison>,
         input_mode: InputMode,
         observations: &[Observation<E::Output>],
         window: std::ops::RangeInclusive<SystemTime>,
@@ -265,7 +303,7 @@ impl SuiteReport {
     pub fn check_summary<E: Expectation + Serialize>(
         name: &str,
         suite: Suite<E>,
-        profile: Profile,
+        profile: impl Into<Comparison>,
         input_mode: InputMode,
         observations: &[Observation<E::Output>],
         window: std::ops::RangeInclusive<SystemTime>,
@@ -287,7 +325,7 @@ impl SuiteReport {
     fn score<E: Expectation + Serialize>(
         name: &str,
         mut suite: Suite<E>,
-        profile: Profile,
+        profile: impl Into<Comparison>,
         input_mode: InputMode,
         observations: &[Observation<E::Output>],
         window: std::ops::RangeInclusive<SystemTime>,
@@ -296,7 +334,8 @@ impl SuiteReport {
     where
         E::Output: Serialize,
     {
-        suite.cases.retain(|case| profile.includes(case));
+        let comparison = profile.into();
+        suite.cases.retain(|case| comparison.profile.includes(case));
         if suite.cases.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -304,14 +343,14 @@ impl SuiteReport {
             ));
         }
         let report = suite
-            .with_profile(profile)
+            .with_profile(comparison)
             .check_batch(observations, *window.start(), *window.end())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let (coverage, row_comparison, details) =
             Coverage::for_suite(&suite, &report, observations, retain_details)?;
         Ok(Self {
             name: name.into(),
-            suite_sha256: input_mode.suite_sha256(&suite, profile)?,
+            suite_sha256: input_mode.suite_sha256(&suite, comparison)?,
             input_mode,
             spark_version: suite.spark_version,
             tables: if retain_details {

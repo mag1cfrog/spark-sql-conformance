@@ -5,7 +5,7 @@ use std::fmt::Debug;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{Case, FailureKind, Outcome, QueryResult, TypedRows};
+use crate::{Case, FailureKind, FloatTolerance, Outcome, QueryResult, TypedRows};
 
 /// Which Spark cases to execute and how to compare their results.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -31,7 +31,34 @@ impl std::fmt::Display for Profile {
     }
 }
 
+/// Rules shared by the Rust checker, CLI and baseline fingerprints.
+/// Passing a [Profile] alone always uses exact floating-point comparisons.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Comparison {
+    #[serde(default)]
+    pub profile: Profile,
+    #[serde(default, skip_serializing_if = "FloatTolerance::is_exact")]
+    pub float_tolerance: FloatTolerance,
+}
+
+impl From<Profile> for Comparison {
+    fn from(profile: Profile) -> Self {
+        Self {
+            profile,
+            ..Self::default()
+        }
+    }
+}
+
 impl Profile {
+    /// Set error bounds for scalar FLOAT and DOUBLE values in this profile.
+    pub fn with_float_tolerance(self, float_tolerance: FloatTolerance) -> Comparison {
+        Comparison {
+            profile: self,
+            float_tolerance,
+        }
+    }
+
     /// Decide from Spark's expectation, before sending SQL to an executor.
     pub fn includes<E: Expectation>(self, case: &Case<E>) -> bool {
         self == Self::Full || !case.expected.expects_error()
@@ -68,6 +95,21 @@ pub trait Expectation: Debug + Sized {
         Self::difference(case, actual, window_us)
     }
 
+    /// Compare with the requested profile and floating-point bounds.
+    /// Custom expectations keep their existing rules unless they opt in.
+    fn difference_with(
+        case: &Case<Self>,
+        actual: &Outcome<Self::Output>,
+        window_us: Option<[u64; 2]>,
+        comparison: Comparison,
+    ) -> Option<Difference> {
+        if comparison.profile == Profile::Data {
+            Self::data_difference(case, actual, window_us)
+        } else {
+            Self::difference(case, actual, window_us)
+        }
+    }
+
     /// Return the first difference, with one-based column and row numbers.
     fn difference(
         case: &Case<Self>,
@@ -98,18 +140,47 @@ pub(crate) fn rows<T: PartialEq + Serialize>(
     expected: &[Vec<T>],
     actual: &[Vec<T>],
 ) -> Option<Difference> {
+    rows_with(expected, actual, false, |_, _, _| false)
+}
+
+pub(crate) fn rows_with<T: PartialEq + Serialize>(
+    expected: &[Vec<T>],
+    actual: &[Vec<T>],
+    unordered: bool,
+    close: impl Fn(usize, &T, &T) -> bool,
+) -> Option<Difference> {
+    let different = |a: &[T], b: &[T]| {
+        a.iter()
+            .zip(b)
+            .enumerate()
+            .position(|(j, (x, y))| x != y && !close(j, x, y))
+    };
     let reason = if expected.len() != actual.len() {
         format!("expected {} rows, got {}", expected.len(), actual.len())
     } else {
-        let (i, (a, b)) = expected
-            .iter()
-            .zip(actual)
-            .enumerate()
-            .find(|(_, (a, b))| a != b)?;
+        let (i, a, b, column) =
+            expected
+                .iter()
+                .zip(actual)
+                .enumerate()
+                .find_map(|(i, (a, b))| {
+                    let column = different(a, b);
+                    (a.len() != b.len() || column.is_some()).then_some((i, a, b, column))
+                })?;
+        // The caller has already sorted unordered results. A rounding change
+        // can move a row across another row, so sorted positions may disagree.
+        if unordered
+            && can_pair(expected.len(), |i, j| {
+                let (x, y) = (&expected[i], &actual[j]);
+                x.len() == y.len() && different(x, y).is_none()
+            })
+        {
+            return None;
+        }
         if a.len() != b.len() {
             format!("row {} expected {} cells, got {}", i + 1, a.len(), b.len())
         } else {
-            let j = a.iter().zip(b).position(|(x, y)| x != y)?;
+            let j = column?;
             format!(
                 "row {}, column {} expected {}, got {}",
                 i + 1,
@@ -122,10 +193,48 @@ pub(crate) fn rows<T: PartialEq + Serialize>(
     Some((FailureKind::ValueMismatch, reason))
 }
 
+// Approximate equality is not transitive. Find a one-to-one matching with
+// augmenting paths, so a flexible row cannot consume another row's only match.
+fn can_pair(n: usize, fits: impl Fn(usize, usize) -> bool) -> bool {
+    let mut owner = vec![None; n];
+    let mut paired = vec![None; n];
+    for start in 0..n {
+        let mut from = vec![None; n];
+        let mut queue = std::collections::VecDeque::from([start]);
+        'search: loop {
+            let Some(i) = queue.pop_front() else {
+                return false;
+            };
+            for j in 0..n {
+                if from[j].is_some() || !fits(i, j) {
+                    continue;
+                }
+                from[j] = Some(i);
+                if let Some(other) = owner[j] {
+                    queue.push_back(other);
+                    continue;
+                }
+                // Flip the path back to the unmatched starting row.
+                let mut free = j;
+                loop {
+                    let row = from[free].unwrap();
+                    owner[free] = Some(row);
+                    let Some(previous) = paired[row].replace(free) else {
+                        break 'search;
+                    };
+                    free = previous;
+                }
+            }
+        }
+    }
+    true
+}
+
 fn result_rows(
     expected: &QueryResult,
     actual: &QueryResult,
     unordered: bool,
+    tolerance: FloatTolerance,
 ) -> Option<Difference> {
     if expected.rows == actual.rows {
         return None;
@@ -157,18 +266,33 @@ fn result_rows(
         }
         rows
     };
-    rows(&canonical(expected), &canonical(actual))
+    let (a, b) = (canonical(expected), canonical(actual));
+    if tolerance.is_exact()
+        || !expected
+            .schema
+            .iter()
+            .any(|c| matches!(c.data_type.as_str(), "float" | "double"))
+    {
+        return rows(&a, &b);
+    }
+    rows_with(&a, &b, unordered, |j, x, y| {
+        let (Some(column), Some(x), Some(y)) = (expected.schema.get(j), x, y) else {
+            return false;
+        };
+        tolerance.text(&column.data_type, x, y)
+    })
 }
 
-fn named(expected: &QueryResult, actual: &QueryResult, unordered: bool) -> Option<Difference> {
-    columns(&expected.schema, &actual.schema).or_else(|| result_rows(expected, actual, unordered))
-}
-
-fn by_position(
+fn result_difference(
     expected: &QueryResult,
     actual: &QueryResult,
     unordered: bool,
+    comparison: Comparison,
 ) -> Option<Difference> {
+    if comparison.profile != Profile::Data {
+        return columns(&expected.schema, &actual.schema)
+            .or_else(|| result_rows(expected, actual, unordered, comparison.float_tolerance));
+    }
     if expected.schema.len() != actual.schema.len() {
         return columns(&expected.schema, &actual.schema);
     }
@@ -185,7 +309,7 @@ fn by_position(
             ));
         }
     }
-    result_rows(expected, actual, unordered)
+    result_rows(expected, actual, unordered, comparison.float_tolerance)
 }
 
 fn compare_success<T>(
@@ -254,19 +378,28 @@ impl Expectation for QueryResult {
 
     fn difference(
         case: &Case<Self>,
-        actual: &Outcome<QueryResult>,
-        _: Option<[u64; 2]>,
+        actual: &Outcome<Self::Output>,
+        window_us: Option<[u64; 2]>,
     ) -> Option<Difference> {
-        compare_success(&case.expected, actual, |a, b| named(a, b, case.unordered))
+        Self::difference_with(case, actual, window_us, Profile::Full.into())
     }
 
     fn data_difference(
         case: &Case<Self>,
-        actual: &Outcome<QueryResult>,
+        actual: &Outcome<Self::Output>,
+        window_us: Option<[u64; 2]>,
+    ) -> Option<Difference> {
+        Self::difference_with(case, actual, window_us, Profile::Data.into())
+    }
+
+    fn difference_with(
+        case: &Case<Self>,
+        actual: &Outcome<Self::Output>,
         _: Option<[u64; 2]>,
+        comparison: Comparison,
     ) -> Option<Difference> {
         compare_success(&case.expected, actual, |a, b| {
-            by_position(a, b, case.unordered)
+            result_difference(a, b, case.unordered, comparison)
         })
     }
 }
@@ -278,19 +411,30 @@ impl Expectation for Outcome<QueryResult> {
         matches!(self, Self::Failure { .. })
     }
 
-    fn difference(case: &Case<Self>, actual: &Self, _: Option<[u64; 2]>) -> Option<Difference> {
-        compare(&case.expected, actual, ErrorTypes::IfRecorded, |a, b| {
-            named(a, b, case.unordered)
-        })
+    fn difference(
+        case: &Case<Self>,
+        actual: &Outcome<Self::Output>,
+        window_us: Option<[u64; 2]>,
+    ) -> Option<Difference> {
+        Self::difference_with(case, actual, window_us, Profile::Full.into())
     }
 
     fn data_difference(
         case: &Case<Self>,
-        actual: &Outcome<QueryResult>,
+        actual: &Outcome<Self::Output>,
+        window_us: Option<[u64; 2]>,
+    ) -> Option<Difference> {
+        Self::difference_with(case, actual, window_us, Profile::Data.into())
+    }
+
+    fn difference_with(
+        case: &Case<Self>,
+        actual: &Outcome<Self::Output>,
         _: Option<[u64; 2]>,
+        comparison: Comparison,
     ) -> Option<Difference> {
         compare(&case.expected, actual, ErrorTypes::IfRecorded, |a, b| {
-            by_position(a, b, case.unordered)
+            result_difference(a, b, case.unordered, comparison)
         })
     }
 }
@@ -304,11 +448,20 @@ impl Expectation for Outcome<TypedRows> {
 
     fn difference(
         case: &Case<Self>,
-        actual: &Self,
+        actual: &Outcome<Self::Output>,
         window_us: Option<[u64; 2]>,
     ) -> Option<Difference> {
+        Self::difference_with(case, actual, window_us, Profile::Full.into())
+    }
+
+    fn difference_with(
+        case: &Case<Self>,
+        actual: &Outcome<Self::Output>,
+        window_us: Option<[u64; 2]>,
+        comparison: Comparison,
+    ) -> Option<Difference> {
         compare(&case.expected, actual, ErrorTypes::Exact, |a, b| {
-            case.compare_rows(a, b, window_us)
+            case.compare_rows(a, b, window_us, comparison.float_tolerance)
         })
     }
 }

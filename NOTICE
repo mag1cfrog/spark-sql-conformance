@@ -1,15 +1,17 @@
 spark-sql-conformance
 
-fixtures/documented-queries.json and fixtures/documented.json include SQL
-adapted from Apache Spark 4.2.0's built-in function examples and additional
-calls. The expected results were captured with that Spark release.
+fixtures/documented-queries.json and fixtures/references/*/documented.json
+include SQL adapted from Apache Spark 4.2.0's built-in function examples and
+additional calls. Each directory under fixtures/references/ contains the
+answers from the named Spark release.
 
-fixtures/apache.json contains SQL and expected results converted from the
-Apache Spark v4.2.0 SQLQueryTestSuite inputs and golden files. The conversion
+fixtures/references/*/apache.json contains SQL and expected results converted
+from Spark's SQLQueryTestSuite inputs and golden files. The conversion
 keeps the query text, records local view definitions, normalizes
 scalar type names, encodes binary results as base64 and records Spark
 error conditions.
 https://github.com/apache/spark/tree/v4.2.0/sql/core/src/test/resources/sql-tests
+https://github.com/apache/spark/tree/v4.3.0/sql/core/src/test/resources/sql-tests
 
 Apache Spark
 Copyright 2014 and onwards The Apache Software Foundation.
@@ -17,7 +19,8 @@ Copyright 2014 and onwards The Apache Software Foundation.
 This product includes software developed at
 The Apache Software Foundation (http://www.apache.org/).
 
-fixtures/regressions.json includes SQL adapted from Delta Arrow Reader
+fixtures/regression-queries.json and fixtures/references/*/regressions.json
+include SQL from Delta Arrow Reader
 (function-resolution and sail-regressions), including examples adapted
 from Sail. The checker records the answers separately with Apache Spark.
 https://github.com/mag1cfrog/delta-arrow-reader/tree/b6a240d847c30a5597c9660ad73c3fb35a4242fc/crates/delta-arrow-reader-spark-sql/tests/fixtures
@@ -28,4 +31,4 @@ delta-arrow-reader
 This product originates in Delta Funnel:
 https://github.com/mag1cfrog/delta-funnel
 
-See docs/content/provenance.md for the exact source and extraction history.
+See https://mag1cfrog.github.io/spark-sql-conformance/suites/ for the sources.

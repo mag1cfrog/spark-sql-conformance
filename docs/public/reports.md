@@ -16,8 +16,9 @@ suite, ANSI setting and failure kind. Filters change the list on screen
 without changing the scores. The file embeds the queries, input views
 and returned data. Share it only with people who can see those results.
 
-To rerun a case, copy its ID and ANSI setting into the
-[CLI](cli.md#rerun-a-failure).
+To [rerun a failure](cli.md#rerun-a-failure), use the Spark version,
+profile and input mode at the top of the report. Copy the suite, case ID
+and ANSI setting from the query. Keep any floating-point tolerances too.
 
 ## Read the scores
 
@@ -32,6 +33,7 @@ The `--format json` option writes one object to stdout.
 | --- | --- |
 | `report_version` | Version of the JSON report format |
 | `profile` | Selected comparison profile |
+| `float_tolerance` | Absolute and relative [floating-point bounds](profiles.md#check-floating-point-differences). Omitted for exact runs. |
 | `input_mode` | `sql` if the engine builds the views, `arrow` if it loads [tables prepared by Spark](protocol.md#arrow-inputs) |
 | `summary` | Pass count, total, percentage and failures by kind |
 | `coverage` | Separate passed and total counts for `expected_rows` and `expected_sql_error` |
@@ -43,6 +45,11 @@ rows. Compare `data_passed` with `schema_passed` to see how many failures
 come from top-level column names alone. The difference appears in
 `column_names_only`. A query with both a wrong name and a wrong value
 fails both checks and contributes nothing to that difference.
+
+`row_comparison.within_tolerance` counts data matches that would fail
+an exact comparison. The report omits this count when it is zero.
+A case can match within tolerance and still fail the schema check
+because a column name differs.
 
 ## Failure kinds
 

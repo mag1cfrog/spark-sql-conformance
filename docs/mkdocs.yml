@@ -1,6 +1,6 @@
 site_name: Spark SQL Conformance
 site_url: https://mag1cfrog.github.io/spark-sql-conformance/
-site_description: Compare SQL results and errors with Apache Spark 4.2.0 from Rust or the command line.
+site_description: Compare SQL results and errors with Apache Spark from Rust or the command line.
 repo_name: mag1cfrog/spark-sql-conformance
 repo_url: https://github.com/mag1cfrog/spark-sql-conformance
 docs_dir: public
@@ -55,6 +55,6 @@ nav:
       - Catch regressions in CI: baseline.md
   - Test suites:
       - Coverage: suites.md
-      - Rebuild PySpark answers: capture.md
+      - Record a Spark reference: capture.md
       - Import Apache golden files: apache.md
   - Rust API: https://docs.rs/spark-sql-conformance/

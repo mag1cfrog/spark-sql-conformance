@@ -1,13 +1,11 @@
 """Build Markdown tables from complete Spark SQL Conformance JSON reports.
 
-    python3 leaderboard/board.py --entry "My engine" 1.0 report.json
+    python3 leaderboard/board.py --spark-version 4.3.0 --entry "My engine" 1.0 report.json
 
 Repeat --entry with a full report for each engine and input mode. SQL and
 Arrow reports go in separate tables. Use --control and --translation for
 unranked comparisons. Add --apache to show only Apache golden queries.
-Refresh the SQL reference from the repository root with
-
-    spark-sql-conformance reference --format json > leaderboard/reference.json
+Choose one Spark reference per invocation. Reports must use exact comparison.
 """
 
 import argparse
@@ -20,32 +18,47 @@ import re
 
 
 HERE = Path(__file__).resolve().parent
-REFERENCE = json.loads((HERE / "reference.json").read_text(encoding="utf-8"))
+REFERENCES = HERE / "references"
+VERSIONS = sorted(p.name for p in REFERENCES.iterdir() if p.is_dir() and re.fullmatch(r"\d+\.\d+\.\d+", p.name))
+DEFAULT_VERSION = "4.2.0"
 FIXTURES = {"registered": "registered-queries", "documented": "documented", "apache": "apache",
             "regressions": "regressions"}
-# Pinned independently of the submitted reports. test_board exercises the
-# current CLI against every Arrow input, including the Spark schema metadata.
-ARROW_SHA256 = {
-    "registered": "8554b2f277283b23472ea703d86a0e6713df432b3e4c37f24576b9de13396176",
-    "documented": "3df4a02d7c5b95ce70c408f53c6ad32aed42b8befcd0cd6be6f77fefd40e3d6c",
-    "apache": "4b7d65c6ba89e1794eacf435de5203fe779116739a6545e5cade6618cee9a9b8",
-    "regressions": "4ed2b050dfc073e045164ee00a2e5dc261c747127265193a0c9e3862da98bfad",
-}
 OPTIONAL_COUNTS = ("input_error", "engine_error", "timeout")
 KINDS = ("value_mismatch", "type_mismatch", "error_mismatch", "unsupported", "runner_error",
          *OPTIONAL_COUNTS)
 
 
-def cases():
-    result = {}
-    for name, stem in FIXTURES.items():
-        path = HERE.parent / "fixtures" / f"{stem}.json"
-        records = json.loads(path.read_text(encoding="utf-8"))["cases"]
-        result[name] = {(c["id"], c["ansi"]): "error" in c for c in records}
-    return result
+class Reference:
+    """Load the pins and expected outcomes independently of the submitted runs."""
+
+    def __init__(self, version=DEFAULT_VERSION):
+        if version not in VERSIONS:
+            raise ValueError(f"Unknown Spark reference {version}")
+        self.version = version
+        self.directory = REFERENCES / version
+        self.root = HERE.parent / "fixtures" / "references" / version
+        self.sql = load(self.directory / "sql.json")
+        self.arrow = load(self.directory / "arrow.json")
+        if self.arrow["spark_version"] != version or any(
+            s["spark_version"] != version for s in self.sql["suites"]
+        ):
+            raise ValueError(f"Reference pins do not match Spark {version}")
+        self.fixtures = {name: load(self.root / f"{stem}.json") for name, stem in FIXTURES.items()}
+        self.expected = {
+            name: {(c["id"], c["ansi"]): "error" in c for c in fixture["cases"]}
+            for name, fixture in self.fixtures.items()
+        }
+        inputs = load(self.root / "arrow-inputs.json")
+        if (self.arrow["cases"] != sum(map(len, self.expected.values()))
+                or self.arrow["inputs"] != len(inputs)
+                or self.arrow["tables"] != sum(map(len, inputs.values()))
+                or self.arrow["fingerprints"].keys() != FIXTURES.keys()):
+            raise ValueError(f"Inconsistent Spark {version} Arrow inputs")
 
 
 def check_counts(report, counts):
+    if "float_tolerance" in report:
+        raise ValueError("leaderboard reports require exact comparison")
     summary = report["summary"]
     for field in ("total", "passed", *KINDS):
         if field in OPTIONAL_COUNTS and field not in summary and not counts[field]:
@@ -76,13 +89,14 @@ def check_counts(report, counts):
         raise ValueError("inconsistent coverage")
 
 
-def check_suite(suite, reference, expected, mode):
+def check_suite(suite, reference, pin, mode):
     name = suite["name"]
-    digest = ARROW_SHA256[name] if mode == "arrow" else reference["suite_sha256"]
+    expected = reference.expected[name]
+    digest = reference.arrow["fingerprints"][name] if mode == "arrow" else pin["suite_sha256"]
     if suite["suite_sha256"] != digest:
         raise ValueError(f"{name} does not match the pinned {mode} inputs and reference")
     for field in ("profile", "spark_version"):
-        if suite[field] != reference[field]:
+        if suite[field] != pin[field]:
             raise ValueError(f"{name} has a different {field}")
     rows = len(expected) - sum(expected.values())
     counts = Counter(total=len(expected), rows=rows, passed=len(expected), schema=rows)
@@ -115,7 +129,7 @@ def check_suite(suite, reference, expected, mode):
     return counts
 
 
-def score(report, expected, apache=False):
+def score(report, reference, apache=False):
     # Version 0.1 reports predate the input_mode field and always used SQL.
     mode = report.get("input_mode", "sql")
     if mode not in ("sql", "arrow"):
@@ -128,12 +142,16 @@ def score(report, expected, apache=False):
         raise ValueError("expected each suite exactly once")
     results = {}
     total = Counter()
-    for ref in REFERENCE["suites"]:
+    for ref in reference.sql["suites"]:
         name = ref["name"]
-        results[name] = check_suite(suites[name], ref, expected[name], mode)
+        results[name] = check_suite(suites[name], reference, ref, mode)
         total.update(results[name])
     check_counts(report, total)
-    return results["apache"] if apache else total
+    if apache:
+        counts = results["apache"]
+        counts["other_runner_errors"] = total["runner_error"] - counts["runner_error"]
+        return counts
+    return total
 
 
 @dataclass(frozen=True)
@@ -155,11 +173,12 @@ def render(entries, reference, apache=False):
 
     scope = "Apache golden queries" if apache else "All suites"
     lines = [
-        f"{scope}. Data and Schema cover {reference.counts['rows']:,} cases. "
+        f"Spark {reference.version}. {scope}. Data and Schema cover {reference.counts['rows']:,} cases. "
         f"Full covers {reference.counts['total']:,}.",
         "",
         "Ranked by Data within each input mode. Errors and timeouts count as failures. "
-        "Runs with runner errors are provisional and unranked.",
+        "A runner error in any suite makes the run provisional and unranked."
+        + (" The table counts only Apache errors." if apache else ""),
     ]
     for mode, label in (("sql", "SQL inputs"), ("arrow", "Arrow inputs")):
         group = [e for e in entries if e.mode == mode]
@@ -176,7 +195,7 @@ def render(entries, reference, apache=False):
         position = 0
         other = []
         for entry in sorted(group, key=lambda e: (-e.counts["data"], e.engine, e.version)):
-            if entry.counts["runner_error"]:
+            if entry.counts["runner_error"] or entry.counts.get("other_runner_errors"):
                 other.append(row("Provisional", entry))
             elif entry.role != "engine":
                 other.append(row(entry.role.capitalize(), entry))
@@ -207,19 +226,20 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--spark-version", choices=VERSIONS, default=DEFAULT_VERSION)
     parser.add_argument("--apache", action="store_true")
     parser.add_argument("--reference", metavar="REPORT", help="check a fresh Spark SQL reference run")
     for flag in ("entry", "control", "translation"):
         parser.add_argument(f"--{flag}", nargs=3, action="append", default=[],
                             metavar=("ENGINE", "VERSION", "REPORT"))
     args = parser.parse_args()
-    expected = cases()
-    version = REFERENCE["suites"][0]["spark_version"]
+    expected = Reference(args.spark_version)
+    version = expected.version
     seen = set()
     entries = []
     path = args.reference
     try:
-        baseline = load(path) if path else REFERENCE
+        baseline = load(path) if path else expected.sql
         counts = score(baseline, expected)
         if baseline.get("input_mode", "sql") != "sql" or counts["passed"] != counts["total"]:
             parser.error("the Spark reference must pass every case using SQL inputs")

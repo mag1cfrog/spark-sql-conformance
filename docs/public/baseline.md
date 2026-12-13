@@ -59,6 +59,11 @@ zone. For Arrow runs it also covers the selected IPC streams. The CLI
 rejects a mismatch with exit code 2. Older reports without `input_mode`
 use SQL. A missing `profile` means `full`.
 
+Use the same [floating-point bounds](profiles.md#check-floating-point-differences)
+on both runs. A baseline without `float_tolerance` requires exact comparison.
+Changing either bound changes the fingerprint even for a suite with no
+floating-point results.
+
 ## Interpret the comparison
 
 The report still shows the score for the selected profile. The

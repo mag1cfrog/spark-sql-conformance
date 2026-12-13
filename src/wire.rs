@@ -82,6 +82,21 @@ fn has_variant(ty: &Value) -> bool {
     }
 }
 
+fn wire_variant(text: &str) -> io::Result<Value> {
+    let value = SqlResult::variant_json(text)?;
+    // The next deserialize would interpret these object keys as serde_json
+    // markers. Protect the whole cell, including any escaped or nested keys.
+    if text.contains("$serde_json::private::") || text.contains(r"\u") {
+        let encoded = value.to_string();
+        if encoded.contains(r#""$serde_json::private::Number":"#)
+            || encoded.contains(r#""$serde_json::private::RawValue":"#)
+        {
+            return Ok(serde_json::json!({"$variant": text}));
+        }
+    }
+    Ok(value)
+}
+
 fn read_cell(text: &str, ty: &Value) -> io::Result<Value> {
     if text == "null" {
         return Ok(Value::Null);
@@ -95,19 +110,19 @@ fn read_cell(text: &str, ty: &Value) -> io::Result<Value> {
                 // Invalid envelopes stay intact for row-level validation.
                 if inner.starts_with('"') {
                     let raw = serde_json::from_str::<String>(inner)?;
-                    if let Ok(value) = SqlResult::variant_json(&raw) {
+                    if let Ok(value) = wire_variant(&raw) {
                         return Ok(value);
                     }
                 } else if inner.starts_with('{') {
                     let object = object(inner)?;
                     if object.len() == 1 && object.contains_key("$variant") {
-                        return SqlResult::variant_json(inner);
+                        return wire_variant(inner);
                     }
                 }
                 return Ok(serde_json::from_str(text)?);
             }
         }
-        return SqlResult::variant_json(text);
+        return wire_variant(text);
     }
     if !text.starts_with('[') {
         return Ok(serde_json::from_str(text)?);
@@ -224,6 +239,7 @@ mod tests {
         let reply = r#"{"id":"x","ansi":false,"result":{"types":["variant"],
             "rows":[[6.12000000000000001],[{"$variant":{"$variant":6.12000000000000001}}],
             [{"$serde_json::private::RawValue":"6.12"}],[{"$serde_json::private::Number":"6.12"}],
+            [[{"\u0024serde_json::private::Number":"6.12"}]],
             [null],[{"$variant":null}],[{"$variant":"6.120"}]]}}"#;
         let Outcome::Success { result } = observation::<TypedRows>(reply).unwrap().outcome else {
             panic!()
@@ -246,6 +262,7 @@ mod tests {
                 Some(r#"{"$variant":6.12000000000000001}"#),
                 Some(r#"{"$serde_json::private::RawValue":"6.12"}"#),
                 Some(r#"{"$serde_json::private::Number":"6.12"}"#),
+                Some(r#"[{"$serde_json::private::Number":"6.12"}]"#),
                 None,
                 Some("null"),
                 Some("6.12")

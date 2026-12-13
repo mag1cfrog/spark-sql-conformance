@@ -1,13 +1,13 @@
 //! One uncompressed IPC stream per Spark input view, shared by Rust and the CLI.
 
-use std::{collections::BTreeMap, io, sync::LazyLock};
+use std::{collections::BTreeMap, io};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Case, Suite, View};
+use crate::{Case, SparkVersion, Suite, View};
 
 /// A named input table captured from Spark. Decode with your engine's
 /// version of Arrow. Register the name as a SQL identifier using the same
@@ -61,14 +61,12 @@ macro_rules! arrow_input {
 }
 
 #[derive(Deserialize, Serialize)]
-struct EncodedTable {
+pub(crate) struct EncodedTable {
     name: String,
     ipc_base64: String,
 }
 
-type Bundle = BTreeMap<String, Vec<EncodedTable>>;
-static INPUTS: LazyLock<serde_json::Result<Bundle>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../../fixtures/arrow-inputs.json")));
+pub(crate) type Bundle = BTreeMap<String, Vec<EncodedTable>>;
 
 fn lookup(
     version: &str,
@@ -83,9 +81,7 @@ fn lookup(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let inputs = INPUTS
-        .as_ref()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let inputs = version.parse::<SparkVersion>()?.arrow_inputs()?;
     let (key, tables) = inputs
         .get_key_value(&digest)
         .filter(|(_, tables)| {
@@ -98,7 +94,7 @@ fn lookup(
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "missing or stale Arrow inputs {digest}. Rebuild fixtures/arrow-inputs.json"
+                    "missing or stale Arrow inputs {digest}. Rebuild fixtures/references/{version}/arrow-inputs.json"
                 ),
             )
         })?;

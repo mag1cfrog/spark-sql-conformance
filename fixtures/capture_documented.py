@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 ADAPTER = HERE.parent / "adapters" / "run_pyspark.py"
 
 
-def request_for(queries):
+def request_for(queries, version="4.2.0"):
     seen = set()
     for q in queries:
         if set(q) != {"id", "sql"} or not all(isinstance(v, str) and v.strip() for v in q.values()):
@@ -20,7 +20,7 @@ def request_for(queries):
     if not seen:
         raise ValueError("No documented examples")
     return {
-        "suite": "documented", "spark_version": "4.2.0", "timezone": "UTC", "tables": {},
+        "suite": "documented", "spark_version": version, "timezone": "UTC", "tables": {},
         "cases": [
             {"id": q["id"], "ansi": ansi, "sql": q["sql"]}
             for ansi in (False, True) for q in queries

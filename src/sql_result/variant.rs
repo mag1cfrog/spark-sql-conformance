@@ -41,11 +41,35 @@ fn tagged(value: Value) -> Value {
     }
 }
 
-// Use ordinary JSON whenever it round-trips. Only numbers that would lose
-// digits need a text envelope. This avoids enabling arbitrary_precision for
-// every serde_json consumer in the engine's dependency graph.
+// Decode validated canonical JSON with the same numeric limits in every
+// build. Construct objects directly so no key is a private serde_json tag.
+fn plain_value(text: &str) -> Option<Value> {
+    match text.as_bytes()[0] {
+        b'{' => json_slices::object(text)
+            .ok()?
+            .into_iter()
+            .map(|(key, value)| Some((key, plain_value(value)?)))
+            .collect::<Option<_>>()
+            .map(Value::Object),
+        b'[' => json_slices::array(text)
+            .ok()?
+            .into_iter()
+            .map(plain_value)
+            .collect::<Option<_>>()
+            .map(Value::Array),
+        b'0'..=b'9' | b'-' => text
+            .parse::<i64>()
+            .map(Value::from)
+            .or_else(|_| text.parse::<u64>().map(Value::from))
+            .or_else(|_| text.parse::<f64>().map(Value::from))
+            .ok(),
+        _ => serde_json::from_str(text).ok(),
+    }
+}
+
+// Use a text envelope if ordinary JSON would lose digits.
 fn cell(canonical: &str) -> Value {
-    if let Ok(decoded) = serde_json::from_str::<Value>(canonical)
+    if let Some(decoded) = plain_value(canonical)
         && serde_json::to_string(&decoded).is_ok_and(|s| s == canonical)
     {
         return tagged(decoded);

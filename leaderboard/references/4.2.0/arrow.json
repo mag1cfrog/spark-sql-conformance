@@ -1,0 +1,12 @@
+{
+  "spark_version": "4.2.0",
+  "cases": 9757,
+  "inputs": 70,
+  "tables": 141,
+  "fingerprints": {
+    "registered": "8554b2f277283b23472ea703d86a0e6713df432b3e4c37f24576b9de13396176",
+    "documented": "3df4a02d7c5b95ce70c408f53c6ad32aed42b8befcd0cd6be6f77fefd40e3d6c",
+    "apache": "4b7d65c6ba89e1794eacf435de5203fe779116739a6545e5cade6618cee9a9b8",
+    "regressions": "4ed2b050dfc073e045164ee00a2e5dc261c747127265193a0c9e3862da98bfad"
+  }
+}
