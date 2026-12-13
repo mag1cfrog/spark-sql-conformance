@@ -30,8 +30,10 @@ class PythonHelper(unittest.TestCase):
                           encoding="utf-8")
         return [sys.executable, "-B", str(script)]
 
-    def report(self, case, source, *, stream=False, inputs="sql", status=0):
+    def report(self, case, source, *, stream=False, inputs="sql", status=0, version=None):
         args = CARGO + ["run", "--case", case, "--format", "json", "--inputs", inputs]
+        if version is not None:
+            args += ["--spark-version", version]
         if stream:
             args += ["--stream-timeout-ms", "10000"]
         result = subprocess.run(args + ["--"] + self.adapter(source), cwd=ROOT,
@@ -59,6 +61,23 @@ def execute(session, sql):
 run(connect, None, execute)
 """, stream=stream)
             self.assertEqual(report["summary"]["passed"], 2)
+
+    def test_connect_can_request_the_reference_version_in_either_protocol(self):
+        for version in ("4.2.0", "4.3.0"):
+            for stream in (False, True):
+                with self.subTest(version=version, stream=stream):
+                    report = self.report("scalar.math.hex/01", f"""
+def connect(ansi, timezone, *, spark_version):
+    assert spark_version == {version!r}
+    assert timezone == "UTC"
+    return spark_version
+
+def execute(session, sql):
+    return {{"types": ["string"], "rows": [["11"]]}}
+
+run(connect, None, execute, pass_spark_version=True)
+""", version=version, stream=stream)
+                    self.assertEqual(report["summary"]["passed"], 2)
 
     def test_structured_errors_and_types(self):
         report = self.report("try_aggregates.sql#11", """

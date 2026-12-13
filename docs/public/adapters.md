@@ -134,6 +134,10 @@ stdout for replies and redirects engine logs to stderr through shutdown.
 For a full adapter, use `run(connect, register, execute, sql_errors=...)`.
 
 - `connect(ansi, timezone)` opens a session with the requested settings.
+  If your engine needs the Spark reference version, call
+  `run(connect, register, execute, pass_spark_version=True)` and define
+  `connect(ansi, timezone, *, spark_version)`. The helper passes the
+  selected version as a string in both batch and streaming runs.
   The helper opens a fresh session when ANSI mode or the input views
   change. It calls `session.close()` if available. For other cleanup,
   pass a callback such as `close=lambda session: session.stop()`.

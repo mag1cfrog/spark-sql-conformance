@@ -102,3 +102,11 @@ spark-sql-conformance run --inputs arrow -- ./my-engine
 `--inputs arrow` sends [tables prepared by Spark](protocol.md#arrow-inputs)
 instead of SQL view definitions. Your adapter can return
 [Arrow results](protocol.md#arrow-results) with either input mode.
+
+If your engine returns Spark `VARIANT` columns in Arrow, install the CLI
+with `arrow-variant`. It includes `arrow` and decodes Spark's `value`
+and `metadata` buffers.
+
+```sh
+cargo install spark-sql-conformance --locked --features arrow-variant
+```

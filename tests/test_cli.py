@@ -524,6 +524,22 @@ class Cli(unittest.TestCase):
             self.assertEqual(ref.returncode, 2)
             self.assertIn("always compares floats exactly", ref.stderr)
 
+    def test_float_bounds_distinguish_underflow_from_zero_and_subnormals(self):
+        args = ("run", "--suite", "registered", "--case", "empty_rollup", "--format", "json")
+        for flag, field in [("--float-atol", "absolute"), ("--float-rtol", "relative")]:
+            for tiny in ["1e-324", "-1E-324", "0." + "0" * 324 + "1"]:
+                with self.subTest(flag=flag, value=tiny):
+                    bad = self.run_cli(*args, flag, tiny, "--")
+                    self.assertEqual(bad.returncode, 2)
+                    self.assertIn("underflow", bad.stderr)
+                    self.assertNotIn("diagnostics", bad.stderr)
+            zero = self.run_cli(*args, flag, "-0.00E-999", "--")
+            self.assertEqual(zero.returncode, 0, zero.stderr)
+            self.assertNotIn("float_tolerance", json.loads(zero.stdout))
+            small = self.run_cli(*args, flag, "5e-324", "--")
+            self.assertEqual(small.returncode, 0, small.stderr)
+            self.assertEqual(json.loads(small.stdout)["float_tolerance"][field], 5e-324)
+
     def test_profile_is_part_of_the_baseline_even_for_identical_queries(self):
         path = self.save_baseline("only_false")
         args = ("run", "--case", "empty_rollup", "--format", "json")

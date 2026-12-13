@@ -97,11 +97,13 @@ def _output():
         yield wire
 
 
-def run(connect, register, execute, *, sql_errors=(), close=None):
+def run(connect, register, execute, *, sql_errors=(), close=None, pass_spark_version=False):
     """Read one CLI request and return observations in request order.
 
     Standard output stays redirected to stderr until the adapter exits.
-    connect(ansi, timezone) opens a session. register(session, name, source)
+    connect(ansi, timezone) opens a session. With pass_spark_version=True,
+    connect also receives the reference version as the spark_version keyword.
+    register(session, name, source)
     receives a SELECT string or a PyArrow table. execute(session, sql)
     returns a result dict or Arrow data. close(session) defaults to calling
     session.close() when available. Only declare engine SQL exceptions in
@@ -112,6 +114,7 @@ def run(connect, register, execute, *, sql_errors=(), close=None):
     stream = os.environ.get("SPARK_SQL_CONFORMANCE_STREAM") == "1"
     with _output() as wire, ExitStack() as cleanup:
         request = json.load(sys.stdin.buffer)
+        connect_kwargs = {"spark_version": request["spark_version"]} if pass_spark_version else {}
         session = previous = blocked = None
         timed = request.get("suite") == "documented"
 
@@ -123,7 +126,7 @@ def run(connect, register, execute, *, sql_errors=(), close=None):
             if previous != key:
                 cleanup.close()
                 previous, blocked = key, None
-                session = connect(ansi, request["timezone"])
+                session = connect(ansi, request["timezone"], **connect_kwargs)
                 if close is not None:
                     cleanup.callback(close, session)
                 elif hasattr(session, "close"):

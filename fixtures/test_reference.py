@@ -226,9 +226,24 @@ class Differences(unittest.TestCase):
         a = self.case("q", "SELECT * FROM v", "1", "2", unordered=True)
         b = dict(a, result={"rows": [["2"], ["1"]]})
         self.assertEqual(self.compare([a], [b])["counts"]["unchanged"], 1)
-        self.assertEqual(self.compare([a], [dict(b, unordered=False)])["counts"]["changed"], 1)
+        changed = self.compare([a], [dict(b, unordered=False)])
+        self.assertEqual(changed["counts"]["changed"], 1)
+        self.assertTrue(changed["changes"][0]["before"]["unordered"])
+        self.assertFalse(changed["changes"][0]["after"]["unordered"])
         for other in (dict(a, ansi=False), dict(a, views=[{"name": "v", "sql": "SELECT 1"}])):
             self.assertEqual(self.compare([a], [other])["counts"], dict(unchanged=0, added=1, changed=0, removed=1))
+
+    def test_documented_changes_report_the_ordering_used_for_comparison(self):
+        def suite(*rows):
+            return dict(cases=[self.case("q", "SELECT v", *rows)], tables={})
+
+        old = suite("1", "2")
+        reordered = reference_diff.compare_suite("documented", old, suite("2", "1"), set())
+        self.assertEqual(reordered["counts"]["unchanged"], 1)
+        changed = reference_diff.compare_suite("documented", old, suite("2", "3"), set())
+        change, = changed["changes"]
+        self.assertTrue(change["before"]["unordered"])
+        self.assertTrue(change["after"]["unordered"])
 
 
 if __name__ == "__main__":

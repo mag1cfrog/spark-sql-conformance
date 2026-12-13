@@ -298,6 +298,18 @@ The reference command runs the bundled PySpark adapter with uv and Java.
 Omitting run keeps the original registered default. Program arguments pass through unchanged.")
 }
 
+fn parse_float_bound(arg: Option<OsString>) -> Result<f64, &'static str> {
+    let invalid = "expected a number for --float-atol or --float-rtol";
+    let raw = arg.as_ref().and_then(|s| s.to_str()).ok_or(invalid)?;
+    let value = raw.parse::<f64>().map_err(|_| invalid)?;
+    // A nonzero literal rounded to zero would silently select an exact baseline.
+    let significand = raw.split_once(['e', 'E']).map_or(raw, |(s, _)| s);
+    if value == 0.0 && significand.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+        return Err("float tolerance underflow: a nonzero value rounded to zero");
+    }
+    Ok(value)
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|a| a == "--version" || a == "-V").is_some() {
@@ -352,12 +364,9 @@ fn main() -> ExitCode {
             }
             let absolute = arg == "--float-atol";
             args.next();
-            let Some(value) = args
-                .next()
-                .and_then(|s| s.into_string().ok())
-                .and_then(|s| s.parse::<f64>().ok())
-            else {
-                return usage_error("expected a number for --float-atol or --float-rtol");
+            let value = match parse_float_bound(args.next()) {
+                Ok(value) => value,
+                Err(message) => return usage_error(message),
             };
             let tolerance = if absolute {
                 FloatTolerance::new(value, options.tolerance.relative())

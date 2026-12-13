@@ -18,9 +18,13 @@ def answer(case):
     return {k: case[k] for k in ("schema", "rows")}
 
 
+def is_unordered(name, case):
+    return name == "documented" or case.get("unordered", False)
+
+
 def signature(name, case, clocks):
     result = dict(answer(case))
-    unordered = name == "documented" or case.get("unordered", False)
+    unordered = is_unordered(name, case)
     if "rows" in result and unordered:
         rows = result["rows"]
         if name == "documented" and case["id"] in clocks:
@@ -69,7 +73,7 @@ def compare_suite(name, before, after, clocks):
                    "views": (old or new).get("views", [])}
             for label, item in (("before", old), ("after", new)):
                 if item:
-                    row[label] = {"id": item["id"], "unordered": item.get("unordered", False),
+                    row[label] = {"id": item["id"], "unordered": is_unordered(name, item),
                                   "answer": answer(item)}
             changes.append(row)
 

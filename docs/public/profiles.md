@@ -60,7 +60,8 @@ match needed the tolerance.
 
 For each finite top-level `FLOAT` or `DOUBLE` value, the checker accepts
 `abs(actual - spark) <= atol + rtol * abs(spark)`. Both bounds default
-to zero. Choose finite, nonnegative values. When Spark returns zero,
+to zero. Choose finite, nonnegative values. The CLI rejects a nonzero
+bound that rounds to zero, such as `1e-324`. When Spark returns zero,
 only the absolute bound (`--float-atol`) can allow a nonzero result.
 
 These bounds work with all three profiles. Types, nulls, decimals, nested
