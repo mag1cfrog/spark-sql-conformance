@@ -8,10 +8,12 @@ from pathlib import Path
 import re
 import sys
 
-from import_apache import FILES, IN_SCOPE, MANIFEST, TARGET, export, source_digest
+from import_apache import FILES, IN_SCOPE, MANIFEST, READ_ONLY_PREFIX, TARGET, export, source_digest
 
 VERSION = "4.2.0"
-SOURCE = f"https://github.com/apache/spark/tree/v{VERSION}/sql/core/src/test/resources/sql-tests"
+SOURCE = "https://github.com/apache/spark/tree/v{}/sql/core/src/test/resources/sql-tests"
+# Number of paired files, golden blocks and Java 21 variants.
+SIZES = {"4.2.0": (349, 19284, 7), "4.3.0": (367, 20791, 7)}
 REASONS = {
     "standalone": "Independent read-only statements",
     "static_inputs": "Read-only statements over file-local sample views",
@@ -97,15 +99,19 @@ def inspect_file(name, source, golden):
                for marker in ("-- !query", "-- !query schema", "-- !query output")]
     if not blocks or markers != [len(blocks)] * 3:
         raise ValueError(f"malformed golden blocks in {name}")
-    group, setup = classify(name, source, [q for q, _, _ in blocks])
-    row = {"group": group, "blocks": len(blocks), "sha256": source_digest(source, golden)}
+    sha = source_digest(source, golden)
+    limit = READ_ONLY_PREFIX.get((name, sha), len(blocks))
+    group, setup = classify(name, source, [q for q, _, _ in blocks[:limit]])
+    row = {"group": group, "blocks": len(blocks), "sha256": sha}
+    if limit < len(blocks):
+        row["read_only_blocks"] = limit
     if group not in IN_SCOPE:
         return row
 
     if setup:
         row["setup"] = setup
     row["expected_errors"] = 0
-    for number, (_, schema, output) in enumerate(blocks, 1):
+    for number, (_, schema, output) in enumerate(blocks[:limit], 1):
         if number in setup:
             if schema != "struct<>" or output:
                 raise ValueError(f"unexpected setup result at {name}#{number}")
@@ -120,7 +126,7 @@ def inspect_file(name, source, golden):
     return row
 
 
-def scan(root):
+def scan(root, version=VERSION):
     inputs = root / "inputs"
     results = root / "results"
     paths = {p.relative_to(inputs).as_posix() for p in inputs.rglob("*.sql")}
@@ -142,7 +148,7 @@ def scan(root):
             row["java21_sha256"] = digest((results / variant).read_text(encoding="utf-8"))
         files[name] = row
     return {
-        "spark_version": VERSION, "source": SOURCE,
+        "spark_version": version, "source": SOURCE.format(version),
         "without_default_golden": {"ignored.sql": digest((inputs / "ignored.sql").read_text(encoding="utf-8"))},
         "files": files,
     }
@@ -160,14 +166,16 @@ def validate_snapshot(snapshot):
     # Guard the release denominator even if a whole pair of input and output
     # files was accidentally omitted from the checkout used for --write.
     files = snapshot["files"]
-    if (snapshot["source"] != SOURCE or set(snapshot["without_default_golden"]) != {"ignored.sql"}
-            or len(files) != 349 or sum(f["blocks"] for f in files.values()) != 19284
-            or sum("java21_sha256" in f for f in files.values()) != 7):
-        raise ValueError(f"incomplete Spark {VERSION} inventory")
+    version = snapshot["spark_version"]
+    counts = len(files), sum(f["blocks"] for f in files.values()), sum("java21_sha256" in f for f in files.values())
+    if (snapshot["source"] != SOURCE.format(version) or set(snapshot["without_default_golden"]) != {"ignored.sql"}
+            or not files or (version in SIZES and counts != SIZES[version])):
+        raise ValueError(f"incomplete Spark {version} inventory")
 
 
 def report(snapshot, fixture, imported=FILES):
-    if snapshot["spark_version"] != VERSION or fixture["spark_version"] != VERSION:
+    version = snapshot["spark_version"]
+    if fixture["spark_version"] != version:
         raise ValueError("Spark version mismatch")
     if fixture["timezone"] != "UTC":
         raise ValueError("expected the UTC session time zone")
@@ -188,7 +196,11 @@ def report(snapshot, fixture, imported=FILES):
     groups = Counter()
     files = []
     for path, row in snapshot["files"].items():
-        group, blocks = row["group"], row["blocks"]
+        group = row["group"]
+        blocks = row.get("read_only_blocks", row["blocks"])
+        limit = READ_ONLY_PREFIX.get((path, row["sha256"]), row["blocks"]) if group in IN_SCOPE else row["blocks"]
+        if blocks != limit or blocks > row["blocks"]:
+            raise ValueError(f"unreviewed read-only boundary at {path}")
         setup = row.get("setup", [])
         if (not path.endswith(".sql") or group not in REASONS or blocks <= 0
                 or not re.fullmatch("[0-9a-f]{64}", row["sha256"])
@@ -216,6 +228,7 @@ def report(snapshot, fixture, imported=FILES):
             groups[group] += 1
         counts[status]["files"] += 1
         counts[status]["golden_blocks"] += blocks
+        counts["deferred"]["golden_blocks"] += row["blocks"] - blocks
         if status != "deferred":
             total = blocks - len(setup)
             counts[status]["queries"] += total
@@ -237,7 +250,7 @@ def report(snapshot, fixture, imported=FILES):
     if not eligible or not query_count:
         raise ValueError("empty milestone")
     return {
-        "spark_version": VERSION, "source": SOURCE, "milestone": "0.1",
+        "spark_version": version, "source": SOURCE.format(version),
         "default_files": len(files), "golden_blocks": sum(r["blocks"] for r in files),
         "java21_variants": sum("java21_sha256" in r for r in files),
         "without_default_golden": sorted(snapshot["without_default_golden"]),
@@ -250,7 +263,7 @@ def report(snapshot, fixture, imported=FILES):
 
 
 def print_summary(data):
-    print(f"Spark {VERSION} / {data['default_files']} default files / {data['golden_blocks']} golden blocks")
+    print(f"Spark {data['spark_version']} / {data['default_files']} default files / {data['golden_blocks']} golden blocks")
     print(f"Additional Java 21 variants: {data['java21_variants']}  No golden: {', '.join(data['without_default_golden'])}")
     for status, row in data["counts"].items():
         queries = ""

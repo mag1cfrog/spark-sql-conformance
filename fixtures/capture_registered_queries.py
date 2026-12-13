@@ -6,8 +6,6 @@
 import json
 from pathlib import Path
 
-from pyspark.sql import SparkSession
-
 
 # The input queries check all nine customers and the three active IDs.
 CUSTOMERS = """
@@ -79,6 +77,8 @@ QUERIES = {
 
 
 def main():
+    from pyspark.sql import SparkSession
+
     spark = (SparkSession.builder.master("local[1]")
              .config("spark.ui.enabled", "false")
              .config("spark.sql.shuffle.partitions", "1")

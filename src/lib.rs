@@ -197,7 +197,8 @@ mod tests {
         for file in std::fs::read_to_string(root.join("apache-files.txt"))?.lines() {
             let entry = &snapshot["files"][file];
             expected_errors += entry["expected_errors"].as_u64().unwrap();
-            for i in 1..=entry["blocks"].as_u64().unwrap() {
+            let blocks = entry.get("read_only_blocks").unwrap_or(&entry["blocks"]);
+            for i in 1..=blocks.as_u64().unwrap() {
                 if !entry["setup"]
                     .as_array()
                     .is_some_and(|setup| setup.contains(&i.into()))

@@ -17,12 +17,11 @@ from pyspark.sql.types import TimeType, YearMonthIntervalType
 
 
 FIXTURES = Path(__file__).resolve().parent / "references" / "4.2.0"
-OUTPUT = FIXTURES / "arrow-inputs.json"
 
 
-def inputs():
+def inputs(directory):
     for name in ("registered-queries", "documented", "apache", "regressions"):
-        suite = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+        suite = json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
         tables = sorted(suite["tables"].items())
         for case in suite["cases"]:
             views = tables + [(v["name"], v["sql"]) for v in case.get("views", [])]
@@ -54,7 +53,9 @@ def arrow_table(frame):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="compare against the bundled streams")
+    parser.add_argument("--directory", type=Path, default=FIXTURES, help="reference directory")
     args = parser.parse_args()
+    output = args.directory / "arrow-inputs.json"
     os.environ["TZ"] = "UTC"
     groups = {}
     spark = (SparkSession.builder.master("local[2]")
@@ -64,7 +65,7 @@ def main():
              .config("spark.sql.timeType.enabled", "true")
              .getOrCreate())
     try:
-        for version, timezone, ansi, views in sorted(set(inputs())):
+        for version, timezone, ansi, views in sorted(set(inputs(args.directory))):
             if spark.version != version:
                 raise ValueError(f"expected Spark {version}, found {spark.version}")
             session = spark.newSession()
@@ -96,10 +97,10 @@ def main():
 
     data = (json.dumps(groups, indent=2, sort_keys=True) + "\n").encode()
     if args.check:
-        if OUTPUT.read_bytes() != data:
-            raise SystemExit(f"Arrow inputs differ. Rebuild and review {OUTPUT}.")
+        if output.read_bytes() != data:
+            raise SystemExit(f"Arrow inputs differ. Rebuild and review {output}.")
     else:
-        OUTPUT.write_bytes(data)
+        output.write_bytes(data)
     print(f"{len(groups)} input groups, {sum(map(len, groups.values()))} tables")
 
 

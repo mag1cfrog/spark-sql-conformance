@@ -1,4 +1,4 @@
-"""Convert selected Apache Spark v4.2.0 SQLQueryTestSuite files without running SQL."""
+"""Convert selected Apache Spark SQLQueryTestSuite files without running SQL."""
 
 import argparse
 import hashlib
@@ -46,6 +46,14 @@ def ordered(query):
     return False
 
 
+# Spark 4.3 adds two table writes to time.sql. Keep the first 300 blocks
+# (three view definitions and 297 reads). A change to either upstream file
+# requires reviewing the boundary again. Never resume after the first DDL.
+READ_ONLY_PREFIX = {
+    ("time.sql", "3c761429b3d202e53455df59a1e1a9c4918ed2382f3281db0634abdd409e852c"): 300,
+}
+
+
 def convert(name, source, golden):
     if not golden.startswith(HEADER) or not golden.endswith("\n"):
         raise ValueError(f"invalid golden file for {name}")
@@ -63,6 +71,7 @@ def convert(name, source, golden):
     cursor = 0
     views = {}
     blocks = golden[len(HEADER):-1].split("\n\n\n-- !query\n")
+    limit = READ_ONLY_PREFIX.get((name + ".sql", source_digest(source, golden)), len(blocks))
     for index, block in enumerate(blocks, 1):
         case_id = f"{name}.sql#{index}"
         try:
@@ -76,6 +85,8 @@ def convert(name, source, golden):
                 cursor = separator.end()
             elif text[cursor:].strip():
                 raise ValueError("expected a statement terminator")
+            if index > limit:
+                continue
             view, drop = VIEW.fullmatch(sql), DROP.fullmatch(sql)
             if view or drop:
                 if schema != "struct<>" or output:
@@ -108,7 +119,7 @@ def source_digest(source, golden):
     return hashlib.sha256((source + "\0" + golden).encode()).hexdigest()
 
 
-def export(root, files=FILES, inventory=None):
+def export(root, files=FILES, inventory=None, version="4.2.0"):
     if inventory is None:
         inventory = json.loads(MANIFEST.read_text(encoding="utf-8"))["files"]
     if not files:
@@ -133,13 +144,13 @@ def export(root, files=FILES, inventory=None):
             if variants[name] != entry.get("java21_sha256"):
                 raise ValueError(f"unreviewed Java 21 outputs for {name}")
         imported = list(convert(name, source, golden))
-        expected = [f"{name}.sql#{n}" for n in range(1, entry["blocks"] + 1)
+        expected = [f"{name}.sql#{n}" for n in range(1, entry.get("read_only_blocks", entry["blocks"]) + 1)
                     if n not in entry.get("setup", [])]
         if (not expected or [c["id"] for c in imported] != expected
                 or sum("error" in c for c in imported) != entry["expected_errors"]):
             raise ValueError(f"incomplete import of {name}.sql")
         cases.extend(json.dumps(case, separators=(",", ":")) for case in imported)
-    header = {"spark_version": "4.2.0", "timezone": "UTC", "tables": {}, "source_sha256": hashes}
+    header = {"spark_version": version, "timezone": "UTC", "tables": {}, "source_sha256": hashes}
     if variants:
         header["java21_sha256"] = variants
     # Keep each query on a single line for review.

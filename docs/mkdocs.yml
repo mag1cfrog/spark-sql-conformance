@@ -55,6 +55,6 @@ nav:
       - Catch regressions in CI: baseline.md
   - Test suites:
       - Coverage: suites.md
-      - Rebuild PySpark answers: capture.md
+      - Record a Spark reference: capture.md
       - Import Apache golden files: apache.md
   - Rust API: https://docs.rs/spark-sql-conformance/
