@@ -1,5 +1,7 @@
 # Compare one query with Spark
 
+To compare engines across the full suite, open the [Spark SQL leaderboard](leaderboard.html).
+
 ```sql
 SELECT hex(17)
 ```
