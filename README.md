@@ -11,7 +11,7 @@ run it without installing Spark.
 
 ## [Spark SQL compatibility leaderboard](https://mag1cfrog.github.io/spark-sql-conformance/leaderboard.html)
 
-See how often each engine matches Spark across [9,757 test cases](https://mag1cfrog.github.io/spark-sql-conformance/suites/).
+Choose a [Spark release](https://mag1cfrog.github.io/spark-sql-conformance/suites/) to see how often each engine matches its results.
 [Compare two engines](https://mag1cfrog.github.io/spark-sql-conformance/leaderboard.html#compare)
 to find queries that pass on one and fail on the other.
 
@@ -45,5 +45,5 @@ ValueMismatch: after sorting, row 1, column 1 expected "11", got "3137"
 
 [Call the Rust library](https://mag1cfrog.github.io/spark-sql-conformance/rust/)
 or [write an adapter in any language](https://mag1cfrog.github.io/spark-sql-conformance/adapters/).
-To check just the 7,593 cases where Spark returns rows, start with
+To check only queries where Spark returns rows, start with
 [`--profile data`](https://mag1cfrog.github.io/spark-sql-conformance/profiles/).

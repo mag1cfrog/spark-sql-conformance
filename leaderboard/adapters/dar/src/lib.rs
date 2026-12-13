@@ -1,6 +1,14 @@
 use datafusion::{common::TableReference, datasource::MemTable, prelude::SessionContext};
-use spark_sql_conformance::ExecutionError;
+use spark_sql_conformance::{ExecutionError, SparkVersion};
 use std::sync::Arc;
+
+pub fn spark_version() -> std::io::Result<SparkVersion> {
+    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => Ok(SparkVersion::default()),
+        [version] => version.parse(),
+        _ => Err(std::io::Error::other("expected a single Spark version")),
+    }
+}
 
 // DAR's Spark planner looks up identifiers verbatim. Preserve the fixture
 // spelling and make its unquoted lowercase form point to the same provider.

@@ -21,6 +21,7 @@ async fn main() -> std::io::Result<()> {
     };
     let mut ctx = SessionContext::new();
     let report = SparkSuite::all()
+        .with_spark_version(dar_sql_check::spark_version()?)
         .with_panic_isolation()
         .with_timeout(std::time::Duration::from_secs(15))
         .with_arrow_inputs()

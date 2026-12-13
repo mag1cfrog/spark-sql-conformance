@@ -1,6 +1,7 @@
 # Standalone leaderboard adapter. Put DAR b6a240d847c30a5597c9660ad73c3fb35a4242fc
-# at leaderboard/dar-src. Run cargo test here, then use cargo run --bin sql
-# and cargo run --bin arrow in separate output directories with --manifest-path.
+# at leaderboard/dar-src. Run cargo test here. For each Spark reference, run
+# cargo run --manifest-path <path> --bin <sql|arrow> -- <spark-version>
+# in a separate output directory.
 [package]
 name = "dar-sql-check"
 version = "0.0.0"

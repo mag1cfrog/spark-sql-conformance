@@ -10,6 +10,11 @@ setting counts as a separate execution.
 | 4.2.0 (default) | 7,812 | 7,593 | 2,164 | **9,757** |
 | 4.3.0 | 7,865 | 7,652 | 2,150 | **9,802** |
 
+Open the leaderboard for [Spark 4.2.0](leaderboard.html?spark=4.2.0)
+or [Spark 4.3.0](leaderboard.html?spark=4.3.0). Switching releases keeps
+the same engines, input mode and comparison profile. The scores use
+exact comparisons, including for floating-point values.
+
 The registered, documented and regression suites use the same queries
 on both releases. Each release has its own recorded answers.
 

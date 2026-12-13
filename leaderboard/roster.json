@@ -1,9 +1,8 @@
 [
   {
-    "id": "spark42",
+    "id": "spark",
     "priority": "P0",
     "engine": "Apache Spark",
-    "version": "4.2.0",
     "role": "reference",
     "adapter": "run_pyspark.py",
     "modes": [

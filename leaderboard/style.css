@@ -23,6 +23,12 @@ h2{font-size:32px}
 .top{background:linear-gradient(105deg,#f6f7fd,#faf9fd 59%,#fff8f2);border-bottom:1px solid #ebebf2;padding:38px 0 24px}
 .intro{justify-content:space-between;gap:24px;align-items:flex-end}
 .intro p{margin:10px 0 0;font-size:15px;color:#50515d}
+.reference{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:13px}
+.reference label{position:relative;color:#4036cd;background:var(--tint);border:1px solid #d8d5ff;border-radius:6px}
+.reference label:hover{background:#e4e2ff}
+.reference select{appearance:none;font-size:13px;font-weight:610;padding:5px 28px 5px 10px}
+.reference svg{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:14px;pointer-events:none}
+.reference span{border-left:1px solid #cccdd9;padding-left:10px}
 .meta{font-size:12px;gap:18px;color:var(--secondary);padding-bottom:2px;white-space:nowrap}
 #export{font-size:13px;border-radius:7px;background:var(--ink);color:white;padding:10px 15px;gap:8px;font-weight:550}
 #export:hover{background:var(--blue)}
@@ -146,6 +152,8 @@ h1{font-size:clamp(31px,9vw,43px)}h2{font-size:26px}.intro{display:block}.intro 
 .meta{margin-top:12px;justify-content:space-between}#stamp{display:inline}#export{padding:5px 10px;font-size:12px}#export svg{width:14px}
 .tools{gap:12px 8px;margin-top:20px}.tabs button,.scope select,.key button{font-size:12px}.tabs button{padding:6px 9px}.scope{flex:1;max-width:190px;min-width:0}.scope select{min-width:0;width:100%;padding:9px 22px 9px 27px}.scope svg{width:14px;left:8px}.scope svg:last-child{right:6px}
 .key{width:100%;justify-content:center;gap:22px}
+.pair-top .reference{gap:6px 8px}.pair-top .reference span{border:0;padding:0}
+.reference select,#context{font-size:12px}.intro .reference{column-gap:7px}.intro .reference span{padding-left:7px}
 #chart{height:168px;margin:28px 0 3px 26px}.axis span{font-size:9px;right:calc(100% + 5px)}.cluster{gap:2px}.stick{width:24%}
 .stick i{border-radius:2px 2px 0 0}.stick.active span{font-size:10.5px}.clabel{font-size:10px;letter-spacing:-.04em;top:calc(100% + 9px);overflow-wrap:anywhere}
 .top{padding:24px 0 10px}.tables{padding-top:23px}.table-top{flex-wrap:wrap;gap:13px 5px;margin-bottom:13px}.find{padding:7px 10px}

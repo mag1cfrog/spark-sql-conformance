@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const {date, runs, cases, details} = JSON.parse($('results').textContent);
+const data = JSON.parse($('results').textContent);
+const selectors = [$('spark'), $('compare-spark')];
 const esc = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const icon = id => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
 const num = n => n.toLocaleString('en-US');
@@ -10,17 +11,37 @@ const colors = {data: 'var(--blue)', schema: 'var(--orange)', full: 'var(--third
 const suites = {registered: 'Tables', documented: 'Functions', apache: 'Apache', regressions: 'Regressions'};
 const reasons = {P:'Pass', N:'Column name only', V:'Value mismatch', T:'Type mismatch', E:'SQL outcome mismatch',
     I:'Input error', X:'Engine error', U:'Unsupported', R:'Runner error', W:'Timeout'};
-const options = new URLSearchParams(location.search);
-let mode = options.get('inputs') === 'arrow' ? 'arrow' : 'sql';
-let profile = Object.hasOwn(profiles, options.get('profile')) ? options.get('profile') : 'data';
+let spark, date, runs, cases, mode, profile, group;
 let expanded = '', rows, ids, buckets, page = 0;
-let group = /^[0-3]$/.test(options.get('group')) ? +options.get('group') : 1;
-if (Object.hasOwn(suites, options.get('suite'))) $('suite').value = options.get('suite');
+
+function setReference(version) {
+    spark = Object.hasOwn(data.versions, version) ? version : data.default;
+    const selected = data.versions[spark];
+    runs = selected.runs;
+    cases = selected.cases.map(i => data.cases[i]);
+    date = selected.date;
+    for (const control of selectors) control.value = spark;
+    $('stamp').textContent = 'Tested ' + new Date(date+'T00:00:00Z').toLocaleDateString('en-US', {month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
+    document.title = `Spark ${spark} leaderboard | Spark SQL Conformance`;
+    page = 0;
+    expanded = '';
+}
+
+function restore() {
+    const options = new URLSearchParams(location.search);
+    mode = options.get('inputs') === 'arrow' ? 'arrow' : 'sql';
+    profile = Object.hasOwn(profiles, options.get('profile')) ? options.get('profile') : 'data';
+    group = /^[0-3]$/.test(options.get('group')) ? +options.get('group') : 1;
+    $('suite').value = Object.hasOwn(suites, options.get('suite')) ? options.get('suite') : 'all';
+    setReference(options.get('spark'));
+    const engine = key => options.get(key) === 'spark42' ? 'spark' : options.get(key);
+    render(engine('a'), engine('b'));
+}
 const include = (c, p) => p === 'full' || !c[3];
 const pass = (code, p) => code === 'P' || (p === 'data' && code === 'N');
 const brief = r => ({
     dar: 'DAR staging', 'dar-release': 'DAR release', 'datafusion-spark-56.1': 'DataFusion Spark', datafusion: 'DataFusion',
-    spark42: 'Spark 4.2', 'spark-3.5': 'Spark 3.5'
+    spark: 'Spark ' + r.version, 'spark-3.5': 'Spark 3.5'
 })[r.id] || r.name;
 const label = r => {
     if (r.id === 'dar') return 'DAR staging';
@@ -38,8 +59,8 @@ const notes = {
     datafusion: 'Native DataFusion provides a baseline for the Spark extension.',
     duckdb: 'Native DuckDB provides a baseline for the SQLGlot translation.',
     sqlglot: 'SQLGlot translates Spark SQL to DuckDB SQL before execution.',
-    spark42: 'Apache Spark supplies the expected results.',
-    'spark-3.5': 'Spark 3.5 runs the queries against the Spark 4.2 reference.'
+    spark: 'Apache Spark supplies the expected results.',
+    'spark-3.5': 'Spark 3.5 runs the same queries as the selected reference.'
 };
 function score(run, scope, p) {
     let total = 0, passed = 0;
@@ -53,7 +74,7 @@ function score(run, scope, p) {
     });
     return {total, passed, counts, percent: pct(passed, total)};
 }
-function render() {
+function render(left = $('left').value, right = $('right').value) {
     const scope = $('suite').value;
     $('tip').hidden = true;
     ids = cases.flatMap((c,i) => (scope === 'all' || scope === c[0]) && include(c, profile) ? [i] : []);
@@ -69,15 +90,14 @@ function render() {
         r.rank = ranked(r) ? (tie ? rows[i-1].rank : i+1) : '';
     });
     for (const b of $('modes').children) b.setAttribute('aria-pressed', b.dataset.mode === mode);
-    $('subtitle').textContent = `Compare SQL results with Apache Spark 4.2 across ${num(rows[0].scores.full.total)} cases.`;
+    $('subtitle').textContent = `${num(rows[0].scores.full.total)} cases`;
     $('key').innerHTML = Object.keys(profiles).map(p =>
         `<button data-p="${p}" aria-pressed="${profile === p}"><i style="--color:${colors[p]}"></i>${profiles[p]}</button>`).join('');
     chart();
     table();
     const choices = rows.map(r => `<option value="${r.id}">${esc(label(r))}</option>`).join('');
-    for (const [id, param, initial] of [['left','a','dar'], ['right','b','dar-release']]) {
+    for (const [id, wanted, initial] of [['left',left,'dar'], ['right',right,'dar-release']]) {
         const sel = $(id);
-        const wanted = sel.value || options.get(param);
         sel.innerHTML = choices;
         sel.value = rows.some(r => r.id === wanted) ? wanted : initial;
     }
@@ -185,7 +205,7 @@ function examples() {
     for (const el of $('sets').children) el.setAttribute('aria-pressed', +el.dataset.group === group);
     $('counter').textContent = found.length ? `${num(start+1)}-${num(Math.min(start+size, found.length))} of ${num(found.length)} cases` : '0 cases';
     $('examples').innerHTML = found.slice(start,start+size).map(i => {
-        const [suite,id,ansi,error,sql] = cases[i];
+        const [suite,id,ansi,error,sql,details] = cases[i];
         const status = [a,b].map(r => {
             const code = r.status[i], ok = pass(code, profile);
             let why = reasons[code];
@@ -195,12 +215,12 @@ function examples() {
         }).join('');
         return `<article><button class="copy" data-case="${i}">Copy SQL</button><span>${suites[suite]} / ${esc(id)}</span><span>ANSI ${ansi ? 'on' : 'off'}</span>
             <span>Spark expects ${error ? 'an error' : 'rows'}</span><pre>${esc(sql)}</pre>${status}
-            <details><summary>View Spark reference</summary><pre>${esc(details[i])}</pre></details></article>`;
+            <details><summary>View Spark ${spark} reference</summary><pre>${esc(details)}</pre></details></article>`;
     }).join('') || '<div class="empty">No queries match this selection. Try a different outcome or search.</div>';
     $('back').disabled = !page;
     $('more').disabled = start + size >= found.length;
     if (['https:', 'http:'].includes(location.protocol)) {
-        const params = new URLSearchParams({inputs:mode, profile, suite:$('suite').value, a:a.id, b:b.id, group});
+        const params = new URLSearchParams({spark, inputs:mode, profile, suite:$('suite').value, a:a.id, b:b.id, group});
         history.replaceState(null,'','?' + params + location.hash);
     }
 }
@@ -211,6 +231,17 @@ function selectOrder(key) {
     page = 0;
     render();
 }
+for (const control of selectors) {
+    for (const version of Object.keys(data.versions)) control.add(new Option('Spark ' + version, version));
+    control.onchange = () => {
+        if (['https:', 'http:'].includes(location.protocol)) history.pushState(null, '', location.href);
+        setReference(control.value);
+        render();
+    };
+}
+window.onpopstate = () => {
+    if (['https:', 'http:'].includes(location.protocol)) restore();
+};
 $('modes').onclick = e => {
     if (!e.target.dataset.mode) return;
     mode = e.target.dataset.mode;
@@ -328,21 +359,20 @@ function tooltip(e) {
 $('chart').onpointerover = $('chart').onfocusin = tooltip;
 $('chart').onpointerleave = $('chart').onfocusout = window.onscroll = () => {$('tip').hidden = true;};
 $('export').onclick = () => {
-    const data = [['date','inputs','suite','profile','engine','version','role','rank','rank_profile','rank_suite','passed','total','percent']];
+    const data = [['date','spark_version','inputs','suite','profile','engine','version','role','rank','rank_profile','rank_suite','passed','total','percent']];
     for (const r of visibleRows()) {
         for (const [k, score] of Object.entries(r.scores)) {
             const p = profiles[k] ? k : profile;
             const suite = profiles[k] ? $('suite').value : k;
             if (suites[k] && $('suite').value === k) continue;
-            data.push([date,mode,suite,p,r.name,r.version,r.role,r.rank,profile,$('suite').value,score.passed,score.total,score.percent]);
+            data.push([date,spark,mode,suite,p,r.name,r.version,r.role,r.rank,profile,$('suite').value,score.passed,score.total,score.percent]);
         }
     }
     const csv = data.map(row => row.map(v => `"${String(v).replaceAll('"', '""')}"`).join(',')).join('\r\n');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
-    link.download = `spark-${mode}-${$('suite').value}.csv`;
+    link.download = `spark-${spark}-${mode}-${$('suite').value}.csv`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
-$('stamp').textContent = 'Tested ' + new Date(date+'T00:00:00Z').toLocaleDateString('en-US', {month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
-render();
+restore();

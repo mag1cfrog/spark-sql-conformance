@@ -12,18 +12,11 @@ import board
 class Leaderboard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.expected = board.cases()
+        cls.expected = board.Reference()
         # Ask the actual checker to validate the pinned hashes and produce
         # failures including three queries with only a column name difference.
-        run = subprocess.run(
-            ["cargo", "run", "--quiet", "--locked", "--", "run", "--format", "json",
-             "--baseline", "leaderboard/reference.json", "--", sys.executable,
-             "tests/test_cli.py", "--adapter", "renamed", "--suite", "child argument"],
-            cwd=board.HERE.parent, capture_output=True,
-        )
-        if run.returncode != 1:
-            raise RuntimeError((run.stderr + run.stdout)[:500])
-        cls.report = json.loads(run.stdout)
+        cls.reports = {}
+        cls.arrows = {}
         # Verify the Arrow digests against the actual request generator,
         # independent of the pinned SQL reference. No engine is needed.
         adapter = """
@@ -34,18 +27,53 @@ kinds = ["input_error", "engine_error", "timeout", "runner_error"]
 json.dump([dict(id=q["id"], ansi=q["ansi"], **{kinds[i % 4]: "failed"})
            for i, q in enumerate(batch["cases"])], sys.stdout)
 """
-        run = subprocess.run(
-            ["cargo", "run", "--quiet", "--locked", "--features", "arrow", "--",
-             "run", "--inputs", "arrow", "--format", "json", "--", sys.executable, "-c", adapter],
-            cwd=board.HERE.parent, capture_output=True,
-        )
-        if run.returncode != 1:
-            raise RuntimeError((run.stderr + run.stdout)[:500])
-        cls.arrow = json.loads(run.stdout)
+        def check(version, features, args):
+            run = subprocess.run(
+                ["cargo", "run", "--quiet", "--locked", *features, "--",
+                 "run", "--spark-version", version, "--format", "json", *args],
+                cwd=board.HERE.parent, capture_output=True,
+            )
+            if run.returncode != 1:
+                raise RuntimeError((run.stderr + run.stdout)[:500])
+            return json.loads(run.stdout)
+
+        for version in board.VERSIONS:
+            cls.reports[version] = check(version, [], [
+                "--baseline", str(board.REFERENCES / version / "sql.json"), "--", sys.executable,
+                "tests/test_cli.py", "--adapter", "renamed", "--suite", "child argument",
+            ])
+            cls.arrows[version] = check(version, ["--features", "arrow"], [
+                "--inputs", "arrow", "--", sys.executable, "-c", adapter,
+            ])
+        cls.report = cls.reports[board.DEFAULT_VERSION]
+        cls.arrow = cls.arrows[board.DEFAULT_VERSION]
+
+    def test_each_reference_accepts_only_its_own_sql_and_arrow_reports(self):
+        for version, rows, total in (("4.2.0", 7593, 9757), ("4.3.0", 7652, 9802)):
+            reference = board.Reference(version)
+            for reports in (self.reports, self.arrows):
+                for other, report in reports.items():
+                    if other == version:
+                        counts = board.score(report, reference)
+                        self.assertEqual((counts["rows"], counts["total"]), (rows, total))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "pinned"):
+                            board.score(report, reference)
+            self.assertEqual(board.score(reference.sql, reference)["passed"], total)
+
+    def test_cli_selects_the_reference_explicitly(self):
+        pin = str(board.REFERENCES / "4.3.0" / "sql.json")
+        command = [sys.executable, str(board.HERE / "board.py"), "--reference", pin]
+        run = subprocess.run(command, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 2)
+        run = subprocess.run(command + ["--spark-version", "4.3.0"], text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("7,652", run.stdout)
+        self.assertIn("| Ref | Apache Spark | 4.3.0 |", run.stdout)
 
     def test_complete_reference(self):
         for apache, rows, total in ((False, 7593, 9757), (True, 4264, 6085)):
-            result = board.score(board.REFERENCE, self.expected, apache)
+            result = board.score(self.expected.sql, self.expected, apache)
             self.assertEqual((result["rows"], result["data"], result["schema"]), (rows,) * 3)
             self.assertEqual((result["passed"], result["total"]), (total, total))
 
@@ -66,6 +94,8 @@ json.dump([dict(id=q["id"], ansi=q["ansi"], **{kinds[i % 4]: "failed"})
             lambda r: r.update(input_mode="other"),
             lambda r: r.update(profile="data"),
             lambda r: r.update(report_version=2),
+            lambda r: r.update(float_tolerance={"relative": 0.1}),
+            lambda r: r["suites"][0].update(float_tolerance={"absolute": 0.1}),
             lambda r: r["suites"].pop(),
             lambda r: r["suites"].append(r["suites"][0]),
             lambda r: r["suites"][0].update(suite_sha256="stale"),
@@ -91,7 +121,7 @@ json.dump([dict(id=q["id"], ansi=q["ansi"], **{kinds[i % 4]: "failed"})
                     board.score(report, self.expected)
 
     def test_rank_by_data_with_ties_and_provisional_results(self):
-        best = board.score(board.REFERENCE, self.expected)
+        best = board.score(self.expected.sql, self.expected)
         low = board.score(self.report, self.expected)
         ref = board.Entry("Spark", "4.2.0", best)
         result = board.render([
@@ -127,7 +157,7 @@ json.dump([dict(id=q["id"], ansi=q["ansi"], **{kinds[i % 4]: "failed"})
 
     def test_only_runner_failures_remove_the_rank(self):
         low = board.score(self.report, self.expected)
-        ref = board.Entry("Spark", "4.2.0", board.score(board.REFERENCE, self.expected))
+        ref = board.Entry("Spark", "4.2.0", board.score(self.expected.sql, self.expected))
         entries = []
         for kind in ("input_error", "engine_error", "timeout", "runner_error"):
             r = copy.deepcopy(self.report)

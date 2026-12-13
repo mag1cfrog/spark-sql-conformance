@@ -4,11 +4,11 @@ If you want to know how often a read-only engine returns the right data,
 start with `--profile data`. Choose `schema` if an application looks up
 columns by name. The default, `full`, also checks the errors Spark raises.
 
-| Profile | Cases in the default reference | What must match |
-| --- | ---: | --- |
-| `data` | 7,593 | Column count, types in column order and row contents |
-| `schema` | 7,593 | Everything in `data` plus recorded top-level column names |
-| `full` | 9,757 | Everything in `schema` plus Spark's expected SQL errors |
+| Profile | Spark 4.2.0 | Spark 4.3.0 | What must match |
+| --- | ---: | ---: | --- |
+| `data` | 7,593 | 7,652 | Column count, types in column order and row contents |
+| `schema` | 7,593 | 7,652 | Everything in `data` plus recorded top-level column names |
+| `full` | 9,757 | 9,802 | Everything in `schema` plus Spark's expected SQL errors |
 
 ```sh
 spark-sql-conformance run --profile data --format html \

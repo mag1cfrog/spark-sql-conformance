@@ -33,7 +33,9 @@ Spark SQL <span>Conformance</span></a>
 <section class="top"><div class="wrap">
 <div class="intro">
 <div><h1>Spark SQL <em>leaderboard</em></h1>
-<p id="subtitle"></p></div>
+<p class="reference">Reference
+<label><select id="spark" aria-label="Spark reference"></select><svg><use href="#down"/></svg></label>
+<span id="subtitle" role="status"></span></p></div>
 <div class="meta"><span id="stamp"></span><button id="export"><svg><use href="#download"/></svg>Export CSV</button></div>
 </div>
 <div class="tools">
@@ -52,7 +54,9 @@ Spark SQL <span>Conformance</span></a>
 <div class="caption"><span id="explain" role="status"></span><button id="why">How scores work <svg><use href="#arrow"/></svg></button></div>
 </section>
 <section class="wrap pair" id="compare">
-<div class="pair-top"><h2>Head to head</h2><div id="context"></div></div>
+<div class="pair-top"><h2>Head to head</h2>
+<div class="reference"><label><select id="compare-spark" aria-label="Spark reference for both engines"></select><svg><use href="#down"/></svg></label>
+<span id="context"></span></div></div>
 <div class="pair-body">
 <div class="versus"><select id="left" aria-label="First engine"></select><button id="swap" aria-label="Swap engines"><svg><use href="#compare-icon"/></svg></button><select id="right" aria-label="Second engine"></select></div>
 <p id="dar-paths" hidden>DAR staging runs the Spark SQL planner over in-memory tables. The release runs native DataFusion SQL over Delta tables.</p>
@@ -65,11 +69,12 @@ Spark SQL <span>Conformance</span></a>
 <footer class="wrap"><button id="about">Sources and licenses</button><a href="https://mag1cfrog.github.io/spark-sql-conformance/suites/">Test coverage <svg><use href="#external"/></svg></a><a href="#rankings">Back to top</a></footer>
 <dialog id="info"><form method="dialog"><button>Close</button></form>
 <h2>How scores work</h2>
+<p>Choose a Spark reference to load its queries, input tables and expected answers. Releases can cover different queries or give different answers to the same SQL. Compare engines against the same release. All scores use exact floating-point comparisons.</p>
 <p><b>Data</b> checks the rows and column types for queries where Spark returns a result. <b>Schema</b> also checks recorded top-level column names. <b>Full</b> adds queries where Spark expects an error.</p>
 <p>Each query and ANSI setting counts once. A query stays in the denominator if an engine rejects it, fails to load its input, crashes or times out. Equal pass counts share a rank.</p>
 <p>In <b>SQL</b> mode, engines build tables from view definitions. In <b>Arrow</b> mode, engines load tables prepared by Spark. The query stays the same.</p>
 <p>The regression suite draws on Delta Arrow Reader tests, including examples from Sail. Spark supplies the answers. The selection reflects the areas these projects work on.</p>
-<p>The chart starts with ranked builds. Native DataFusion, DuckDB and SQLGlot with DuckDB serve as unranked baselines. The table also shows two Spark versions for comparison. A runner error excludes a run from ranking.</p>
+<p>The chart starts with ranked builds. Native DataFusion, DuckDB and SQLGlot with DuckDB serve as unranked baselines. The SQL table also shows the selected Spark reference and Spark 3.5. A runner error excludes a run from ranking.</p>
 <p><b>DAR release</b> uses native DataFusion SQL through the public Python package. It reads temporary Delta tables in both input modes and has no Spark ANSI switch. If Delta cannot store the input type, the query counts as an input failure.</p>
 <p><b>DAR staging</b> uses the Spark SQL planner and in-memory tables. The adapter registers a lowercase alias for each name that contains uppercase letters, so <code>emp</code> and <code>EMP</code> refer to the same input. The SQL stays unchanged.</p>
 <p>Open a row for failure counts. Click a score column to sort. Select a suite column to rank that suite with the current profile. Choose All suites to return to the overall score. Compare two engines below to see individual queries.</p>
