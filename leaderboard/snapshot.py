@@ -39,7 +39,15 @@ def case_list(reference):
 
 
 def read_report(path, mode, reference, cases):
-    payload = path.read_text(encoding="utf-8").split('id="report">', 1)[1].split('</script>', 1)[0]
+    status, _ = score_report(path, mode, reference, cases)
+    return status
+
+
+def score_report(path, mode, reference, cases):
+    _, start, rest = path.read_text(encoding="utf-8").partition('id="report">')
+    payload, end, _ = rest.partition('</script>')
+    if not start or not end:
+        raise ValueError(f"Missing or incomplete report in {path}")
     report = json.loads(payload, object_pairs_hook=board.unique_keys)
     if report["input_mode"] != mode:
         raise ValueError(f"Incorrect input mode for {path}")
@@ -79,7 +87,7 @@ def read_report(path, mode, reference, cases):
     status = "".join(result)
     if status.count("P") != counts["passed"] or status.count("N") != counts["data"] - counts["schema"]:
         raise ValueError(f"Inconsistent case counts in {path}")
-    return status
+    return status, counts
 
 
 def validate(snapshot, reference, cases):

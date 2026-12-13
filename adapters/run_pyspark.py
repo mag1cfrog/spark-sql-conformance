@@ -4,6 +4,7 @@
 # ///
 """Run the reference in the repository root with cargo run --locked -- reference."""
 
+import argparse
 import base64
 import datetime
 import decimal
@@ -165,6 +166,21 @@ def sql_condition(spark, cause):
     return None
 
 
+def spark_fault(cause):
+    # Some older runtimes throw raw JVM exceptions on newer SQL tests.
+    # A bridge or conversion failure must still abort the adapter.
+    while cause is not None:
+        if cause.getClass().getName() in {
+            "java.lang.ClassCastException", "java.lang.IndexOutOfBoundsException",
+            "java.lang.ArrayIndexOutOfBoundsException",
+        }:
+            for frame in cause.getStackTrace():
+                if frame.getClassName().startswith("org.apache.spark.sql."):
+                    return f"{cause} at {frame}"
+        cause = cause.getCause()
+    return None
+
+
 def evaluate(spark, sql, documented, apache=False):
     start = time.time_ns() // 1000
     types = None
@@ -199,6 +215,8 @@ def evaluate(spark, sql, documented, apache=False):
     except Py4JJavaError as exc:
         if apache and (condition := sql_condition(spark, exc.java_exception)):
             return {"error": condition}
+        if fault := spark_fault(exc.java_exception):
+            return {"engine_error": fault}
         raise
 
 
@@ -221,6 +239,9 @@ def execute(spark, request):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runtime", help="Check this Spark runtime against the requested reference")
+    args = parser.parse_args()
     request = json.load(sys.stdin)
     # Python converts collected timestamps using the process time zone.
     os.environ["TZ"] = request["timezone"]
@@ -247,7 +268,7 @@ def main():
                        "org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation")
     spark = builder.getOrCreate()
     try:
-        version = request["spark_version"]
+        version = request["spark_version"] if args.runtime is None else args.runtime
         if pyspark.__version__ != version or spark.version != version:
             raise RuntimeError(
                 f"Expected {version}, got PySpark {pyspark.__version__} and Spark {spark.version}"
