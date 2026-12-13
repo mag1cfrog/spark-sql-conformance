@@ -388,6 +388,7 @@ fn spark_json_type(
                     .as_str()
                     .and_then(crate::sql_result::interval_tick)
                     .is_some(),
+                Time64(TimeUnit::Nanosecond) if logical == "time(9)" => true,
                 _ => time_precision(logical).is_some(),
             };
             if !valid {
@@ -670,11 +671,15 @@ fn scientific(text: &str, decimal: bool) -> String {
 }
 
 fn float(value: f64, typed: bool) -> Value {
-    if !value.is_finite() {
-        return value.to_string().to_ascii_lowercase().into();
-    }
     if typed {
-        return value.into();
+        return if value.is_finite() {
+            value.into()
+        } else {
+            crate::sql_result::float_hex(value).into()
+        };
+    }
+    if let Some(text) = crate::sql_result::nonfinite_float_text(value) {
+        return text.into();
     }
     // The JSON formatter rounds shortest decimal ties to even like Python.
     let text = Value::from(value).to_string();
