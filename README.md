@@ -2,7 +2,7 @@
 
 [![User guide](https://img.shields.io/badge/User_guide-08685b?style=flat-square)](https://mag1cfrog.github.io/spark-sql-conformance/)
 [![Rust API](https://img.shields.io/badge/Rust_API-345068?style=flat-square)](https://docs.rs/spark-sql-conformance/)
-[![crates.io](https://img.shields.io/crates/v/spark-sql-conformance?style=flat-square&color=ea7233)](https://crates.io/crates/spark-sql-conformance)
+[![crates.io](https://img.shields.io/badge/crates.io-ea7233?style=flat-square)](https://crates.io/crates/spark-sql-conformance)
 [![CI](https://img.shields.io/github/actions/workflow/status/mag1cfrog/spark-sql-conformance/ci.yml?style=flat-square&label=CI)](https://github.com/mag1cfrog/spark-sql-conformance/actions/workflows/ci.yml)
 
 Compare your SQL engine with **Apache Spark 4.2.0** on [8,973 test cases](https://mag1cfrog.github.io/spark-sql-conformance/suites/).

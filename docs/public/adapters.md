@@ -61,10 +61,9 @@ ANSI setting, so the example echoes the flag to identify the case.
 
 ## Connect your engine
 
-The `documented` suite uses [`result.types`](protocol.md#documented-results).
-The `registered` and `apache` suites use
-[`result.schema`](protocol.md#registered-and-apache-results), which also
-records column names.
+For one adapter that handles all suites, return
+[`names`, `types` and `rows`](protocol.md#one-result-format-for-all-suites)
+in each result. You can also return [Arrow batches](protocol.md#arrow-results).
 
 1. Set the session time zone from `timezone`. For each entry in
    `tables`, create a temporary view with that name using the supplied SQL.
@@ -95,15 +94,14 @@ or [choose a larger suite](suites.md).
 
 ## Use the Python helper
 
-With a [source build](cli.md#build-from-source), export the helper next
-to your adapter. It requires Python 3.10 or later. This example uses only
-the standard library.
+Export the helper next to your adapter. It requires Python 3.10 or later.
+This example uses only the standard library.
 
 ```sh
 spark-sql-conformance --python-helper > spark_sql_conformance.py
 ```
 
-Save this version of the SQLite example as `check_hex.py`. It handles
+Save the SQLite example below as `check_hex.py`. It handles
 the single string column returned by `hex(17)`.
 
 ```python
@@ -144,8 +142,8 @@ For a full adapter, use `run(connect, register, execute, sql_errors=...)`.
   Pass `None` only for queries without inputs.
 - `execute(session, sql)` returns a [result dictionary](protocol.md#one-result-format-for-all-suites),
   a PyArrow table or a record batch. For Arrow inputs or results,
-  install `pyarrow` in the adapter environment and build the CLI with
-  `--features arrow`.
+  install `pyarrow` in the adapter environment and
+  [enable Arrow in the CLI](cli.md#use-arrow-inputs-or-results).
 
 Pass an engine SQL exception class or a tuple of classes in `sql_errors`.
 During registration, these exceptions block queries sharing the input.

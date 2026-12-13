@@ -1,6 +1,6 @@
 # Test suite coverage
 
-The 0.1 release checks **8,973 executions** of **7,420 distinct SQL
+The three suites check **8,973 executions** of **7,420 distinct SQL
 statements** against Apache Spark 4.2.0. Some examples share the same
 SQL. Each ANSI setting is a separate execution.
 
@@ -31,7 +31,7 @@ top-level names. See [how to rebuild the answers](capture.md).
 
 ## Apache golden files
 
-The [0.1 selection](apache.md) covers 107 of Spark's 349 default golden
+The [Apache suite](apache.md) covers 107 of Spark's 349 default golden
 files. Each query runs with ANSI on in UTC, either on its own or with
 local temporary views. Each ID keeps the original file path and statement
 number. Gaps in numbering account for view setup and cleanup.

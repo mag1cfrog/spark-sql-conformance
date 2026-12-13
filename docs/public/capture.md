@@ -26,8 +26,9 @@ change. The [Apache suite](apache.md) uses Spark's checked-in golden files.
 ## Rebuild Arrow inputs
 
 After changing a view definition, regenerate its [Arrow inputs](protocol.md#arrow-inputs).
-The script uses PySpark 4.2.0 with PyArrow 26.0.1. It runs only the
-queries that define input views, in dependency order.
+`uv` installs the PySpark and PyArrow dependencies listed in the script.
+The script runs only the queries that define input views, in dependency
+order.
 
 ```sh
 uv run --script fixtures/capture_arrow_inputs.py

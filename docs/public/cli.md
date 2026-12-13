@@ -1,9 +1,17 @@
 # CLI reference
 
+Install the CLI with Cargo. If your adapter reads or returns Arrow
+tables, use the [Arrow installation command](#use-arrow-inputs-or-results).
+
+```sh
+cargo install spark-sql-conformance --locked
+```
+
+## Run a check
+
 ```text
 spark-sql-conformance run [OPTIONS] -- PROGRAM [ARGS...]
 spark-sql-conformance reference [OPTIONS]
-spark-sql-conformance --python-helper > spark_sql_conformance.py
 ```
 
 By default `run` starts your [adapter](adapters.md) once per selected suite.
@@ -12,13 +20,14 @@ PySpark adapter and takes no external program. Both commands default to
 all suites and the full profile. The shorthand without `run` defaults
 to the registered suite.
 
-The [Python helper](adapters.md#use-the-python-helper) ships with the
-[source build](#build-from-source). Export it again when you upgrade the CLI.
+For a Python adapter, export the [helper](adapters.md#use-the-python-helper)
+in the same directory as your script.
+
+```sh
+spark-sql-conformance --python-helper > spark_sql_conformance.py
+```
 
 ## Options
-
-The CLI in 0.1.0 supports the default SQL inputs and batch replies.
-For `--inputs` and `--stream-timeout-ms`, [build from source](#build-from-source).
 
 | Option | Effect |
 | --- | --- |
@@ -56,15 +65,16 @@ spark-sql-conformance reference --suite registered
 spark-sql-conformance reference --format json > reference.json
 ```
 
-## Build from source
+## Use Arrow inputs or results
 
-From the [repository](https://github.com/mag1cfrog/spark-sql-conformance)
-root, check the available flags without replacing your installed CLI.
+Install the CLI with Arrow support. The same binary accepts SQL inputs
+and JSON results.
 
 ```sh
-cargo run --locked --features arrow -- --help
+cargo install spark-sql-conformance --locked --features arrow
+spark-sql-conformance run --inputs arrow -- ./my-engine
 ```
 
-Use `cargo run --locked --features arrow --` in place of
-`spark-sql-conformance` for other commands. To install this build, run
-`cargo install --locked --path . --features arrow`.
+`--inputs arrow` sends [tables prepared by Spark](protocol.md#arrow-inputs)
+instead of SQL view definitions. Your adapter can return
+[Arrow results](protocol.md#arrow-results) with either input mode.
