@@ -7,25 +7,19 @@ and Arrow](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
 The [user guide](https://mag1cfrog.github.io/spark-sql-conformance/)
 covers the CLI and [test suites](https://mag1cfrog.github.io/spark-sql-conformance/suites/).
 
-If you use [0.1.0 from crates.io](https://docs.rs/spark-sql-conformance/0.1.0/),
-start with [the registered queries](#run-the-registered-queries).
-That release provides a separate callback for each collection.
+## Run all suites
 
-## Run all three collections
-
-To try `SparkSuite` from source, add the local checkout to your engine's
-test dependencies. These commands assume you cloned
-[spark-sql-conformance](https://github.com/mag1cfrog/spark-sql-conformance)
-next to your engine.
+Add the checker to your engine's test dependencies.
 
 ```sh
-cargo add --dev --path ../spark-sql-conformance
-cargo add --dev serde_json
+cargo add --dev spark-sql-conformance
 ```
 
-`SparkSuite::all()` sends each query to the same callback. This example
-checks the rows and types of queries that Spark ran successfully.
-Use `Profile::Full` to include column names and expected SQL errors.
+`SparkSuite::all()` sends each query to the same callback. To run one
+suite, use `SparkSuite::registered()`, `SparkSuite::documented()`,
+`SparkSuite::apache()` or `SparkSuite::regressions()`. This example checks rows and types for
+queries where Spark returned data. Use `Profile::Full` to include
+column names and expected SQL errors.
 
 ```rust
 use spark_sql_conformance::{ExecutionError, Profile, SparkSuite, SqlResult, View};
@@ -126,11 +120,11 @@ Use the default `sql` mode to include view creation in the test.
 
 ## Run the registered queries
 
-For version 0.1.0, add the published crate and the JSON serializer.
-Skip this step if you already added the local checkout.
+Use `registered_queries()` to register the two views yourself and return
+an `Outcome` for each query. This example prints the report as JSON.
 
 ```sh
-cargo add --dev spark-sql-conformance@0.1.0 serde_json
+cargo add --dev spark-sql-conformance serde_json
 ```
 
 This helper takes a mutable reference to your UTC session. Implement
@@ -172,8 +166,8 @@ Returning an outer `Err` stops the suite.
 
 ## Select a suite and profile
 
-`registered_queries()` supplies two input views. Both this suite and
-`apache_queries()` expect `Outcome<QueryResult>`. For `documented_examples()`,
+`registered_queries()` supplies two input views. This suite,
+`apache_queries()` and `regression_queries()` expect `Outcome<QueryResult>`. For `documented_examples()`,
 return `Outcome<TypedRows>` instead. For `apache_queries()`, register
 `query.views` in order using each view's `name` and `sql`. Start a clean
 session when the list changes, even if it becomes empty. Consecutive
@@ -200,18 +194,18 @@ produced a report.
 
 ## Compare Arrow batches
 
-With version 0.1.0 and Arrow 58, follow the
-[single-query example](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
-For IPC across Arrow versions, enable `arrow` on the local checkout.
+Enable the `arrow` feature and use your engine's Arrow IPC module, as in
+the [single-query example](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
 
 ```sh
-cargo add --dev --path ../spark-sql-conformance --features arrow
+cargo add --dev spark-sql-conformance --features arrow
 ```
 
-Use `arrow_result!(arrow_ipc, schema, &batches)?.into_outcome()` inside
-a single-suite callback. Pass the IPC module from your engine's Arrow
-version. The macro writes an uncompressed stream in memory and the
-checker decodes it. Keep the executed schema even for zero batches.
+Return `Ok(arrow_result!(arrow_ipc, schema, &batches)?)` from a
+`SparkSuite` callback. If your callback returns an `Outcome`, call
+`.into_outcome()` on the Arrow result. The macro writes an uncompressed
+stream in memory and the checker decodes it. Keep the executed schema
+even for zero batches.
 If you have the stream already, use `ArrowResult::from_ipc(bytes)?`.
 The IPC path preserves unsigned integers. An engine returning `UInt64`
 where Spark expects `long` gets a type mismatch. Use `with_types` on
@@ -223,9 +217,10 @@ type. Conversion to microseconds must be exact. The IPC path preserves
 `24:00:00` as distinct from midnight and keeps Arrow union tags and
 values. A union has its own type and cannot pass as Spark VARIANT.
 
-For Arrow 58 you can skip serialization. Use `Outcome::from_batch`
-for one batch or `Outcome::from_arrow` with a schema and zero or more
-batches. These direct conversions reject unsigned integers when the
+If your engine and the checker share the same `arrow-array` dependency,
+you can skip serialization. Use `Outcome::from_batch` for one batch or
+`Outcome::from_arrow` with a schema and zero or more batches.
+These direct conversions reject unsigned integers when the
 suite expects a Spark type. For documented examples,
 `Outcome::from_arrow_with_types` accepts the engine's Spark JSON types
 when the Arrow schema cannot express them. Get the types from the

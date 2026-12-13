@@ -6,6 +6,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 public = root / "docs" / "public"
+subprocess.run([sys.executable, "-B", "leaderboard/snapshot.py"], cwd=root, check=True)
 example = subprocess.run(
     [
         "cargo", "run", "--quiet", "--locked", "--", "run",

@@ -6,9 +6,9 @@ columns by name. The default, `full`, also checks the errors Spark raises.
 
 | Profile | Cases across all suites | What must match |
 | --- | ---: | --- |
-| `data` | 6,968 | Column count, types in column order and row contents |
-| `schema` | 6,968 | Everything in `data` plus recorded top-level column names |
-| `full` | 8,973 | Everything in `schema` plus Spark's expected SQL errors |
+| `data` | 7,593 | Column count, types in column order and row contents |
+| `schema` | 7,593 | Everything in `data` plus recorded top-level column names |
+| `full` | 9,757 | Everything in `schema` plus Spark's expected SQL errors |
 
 ```sh
 spark-sql-conformance run --profile data --format html \

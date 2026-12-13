@@ -1,4 +1,4 @@
-"""Measure the 0.1 read-only milestone against a reviewed Spark SQLQueryTestSuite snapshot."""
+"""Check read-only query coverage against a reviewed Spark SQLQueryTestSuite snapshot."""
 
 import argparse
 from collections import Counter
@@ -261,8 +261,8 @@ def print_summary(data):
     for reason, count in data["deferred_by_reason"].items():
         print(f"  {count:3}  {REASONS[reason]}")
     done = data["counts"]["imported"]["files"]
-    print(f"0.1 Apache file coverage: {done}/{data['eligible_files']} ({data['progress_percent']}%)")
-    print(f"0.1 Apache query coverage: {data['counts']['imported']['queries']}/{data['eligible_queries']} "
+    print(f"Apache file coverage: {done}/{data['eligible_files']} ({data['progress_percent']}%)")
+    print(f"Apache query coverage: {data['counts']['imported']['queries']}/{data['eligible_queries']} "
           f"({data['query_progress_percent']}%)")
 
 

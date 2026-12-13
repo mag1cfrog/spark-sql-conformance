@@ -4,11 +4,12 @@ on:
   pull_request:
     paths: &docs
       - docs/**
+      - leaderboard/**
+      - fixtures/*.json
       - README.md
       - .github/workflows/docs.yml
       - .github/actions/rust/**
       - src/**
-      - fixtures/documented.json
       - Cargo.toml
       - Cargo.lock
   push:

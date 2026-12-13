@@ -1,4 +1,4 @@
-//! One engine response for all three reference collections.
+//! One engine response for all reference collections.
 
 mod variant;
 
@@ -432,6 +432,27 @@ fn valid_decimal(raw: &str, ty: &str) -> bool {
             .skip_while(|b| *b == b'0')
             .count()
             <= precision
+}
+
+// Hive prints fixed-point values, while Arrow and Python may use an
+// exponent. Validation guarantees the unscaled digits have exactly the
+// declared scale. Never round through a float or allocate by the exponent.
+pub(crate) fn canonical_decimal(text: &mut String, ty: &str) {
+    if !ty.starts_with("decimal(") || !valid_decimal(text, ty) {
+        return;
+    }
+    let (_, scale) = decimal_params(ty).unwrap();
+    let mantissa = text.split(['E', 'e']).next().unwrap();
+    let digits = mantissa.trim_start_matches('-').replace('.', "");
+    let digits = digits.trim_start_matches('0');
+    let mut fixed = format!("{digits:0>width$}", width = scale + 1);
+    if scale > 0 {
+        fixed.insert(fixed.len() - scale, '.');
+    }
+    if text.starts_with('-') && !digits.is_empty() {
+        fixed.insert(0, '-');
+    }
+    *text = fixed;
 }
 
 // The last interval field determines the smallest representable step in microseconds.

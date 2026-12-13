@@ -21,7 +21,7 @@ OUTPUT = FIXTURES / "arrow-inputs.json"
 
 
 def inputs():
-    for name in ("registered-queries", "documented", "apache"):
+    for name in ("registered-queries", "documented", "apache", "regressions"):
         suite = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
         tables = sorted(suite["tables"].items())
         for case in suite["cases"]:

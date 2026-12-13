@@ -4,16 +4,15 @@ By default each process reads one JSON object and writes one array of observatio
 See [the complete request and reply](adapters.md#follow-one-request) for
 a working example.
 
-With CLI 0.1.0, use the suite-specific [registered and Apache](#registered-and-apache-results)
-or [documented](#documented-results) replies. The shared result format,
-Arrow IPC, streaming, SQL condition extraction and the `input_error`,
-`engine_error` and `timeout` outcomes require a [source build](cli.md#build-from-source).
+All suites accept the same [JSON result](#one-result-format-for-all-suites)
+or an [Arrow IPC stream](#arrow-results). For a per-query deadline,
+[stream replies](#stream-results) in request order.
 
 ## Request fields
 
 | Field | Meaning |
 | --- | --- |
-| `suite` | `documented` or `apache`. An absent field means `registered`. |
+| `suite` | `documented`, `apache` or `regressions`. An absent field means `registered`. |
 | `spark_version` | Spark release used to record the answers. |
 | `timezone` | Session time zone, currently `UTC`. |
 | `tables` | Map from view name to SQL for the whole suite. |
@@ -39,8 +38,8 @@ Following this rule also lets you run a single case in isolation.
 ## Arrow inputs
 
 If your engine can load Arrow tables but fails on a view's setup SQL,
-build the CLI from the repository root with `cargo install --locked --path . --features arrow`.
-Run `spark-sql-conformance run --inputs arrow -- ./my-engine`.
+[enable Arrow in the CLI](cli.md#use-arrow-inputs-or-results) and run
+`spark-sql-conformance run --inputs arrow -- ./my-engine`.
 
 The request includes `"input_mode": "arrow"`, an empty `tables` object
 and a map called `arrow_inputs`. Each case keeps its original `sql`.
@@ -106,12 +105,13 @@ The checker also accepts `+00:00` or no suffix. Convert other offsets to
 UTC first. For `timestamp_ntz`, send the local date and time without a
 zone.
 
-Existing adapters can keep using the suite-specific formats below.
-Choose one format for each result.
+You can also use the suite-specific formats for
+[registered, Apache and regression queries](#registered-apache-and-regression-results) or
+[documented examples](#documented-results). Choose one format per result.
 
 ## Arrow results
 
-If your engine returns Arrow tables, build the CLI with `--features arrow`.
+If your engine returns Arrow tables, [enable Arrow in the CLI](cli.md#use-arrow-inputs-or-results).
 You can return an Arrow result with either SQL or Arrow inputs. The
 `--inputs` flag only controls how the adapter receives tables.
 
@@ -146,9 +146,10 @@ Invalid base64, truncated streams and incompatible types count as
 `runner_error` for that case. Mixing `ipc_base64` and `rows` in one result
 or running a CLI built without `arrow` stops the batch without a score.
 
-## Registered and Apache results
+## Registered, Apache and regression results
 
-Return the executed columns in `result.schema` and rows in `result.rows`.
+Use this format for `registered`, `apache` and `regressions`. Return the
+executed columns in `result.schema` and rows in `result.rows`.
 The example below is a single observation. Wrap all observations in an array.
 
 ```json
@@ -166,13 +167,15 @@ You can keep diagnostic fields such as `result.elapsed_ms` in this
 format. Do not combine `schema` with `names`, `types` or `ipc_base64`.
 
 Send rows in execution order. The checker accepts any order for Apache
-queries without an outer `ORDER BY`. It always counts duplicates.
+queries without an outer `ORDER BY` and regression cases marked
+`unordered` in the fixture. It always counts duplicates.
 
 - Encode non-null cells as text. Use JSON `null` for SQL NULL and
   `"NULL"` for the four-letter string.
 - Use `byte`, `short`, `integer` and `long` for top-level integer types.
-  Preserve decimal scale and use lowercase booleans. The checker compares
-  finite floats at their declared width without a tolerance.
+  Use lowercase booleans and preserve decimal scale. For example, both
+  `0E-16` and `0.0000000000000000` represent zero at scale 16. The checker
+  compares finite floats at their declared width without a tolerance.
 - Encode binary as base64 and dates as `YYYY-MM-DD`. Use UTC for timestamps,
   with a space between date and time and six fractional digits when
   microseconds are nonzero.
@@ -213,8 +216,8 @@ In a VARIANT column, send `null` for SQL NULL and `{"$variant":null}` for
 the result of `parse_json('null')`. Leave nulls inside JSON arrays and
 objects alone. If the JSON object itself has just one key named
 `$variant`, wrap it once. For example, the object `{"$variant":1}`
-becomes `{"$variant":{"$variant":1}}`. This rule applies to source builds
-of the shared and documented formats. Arrow adapters handle it automatically.
+becomes `{"$variant":{"$variant":1}}`. This applies to the shared JSON
+format and documented results. Arrow adapters handle it automatically.
 
 Keep every digit of a VARIANT number. If your JSON library rounds
 decimals, send the original JSON text in `$variant`, for example

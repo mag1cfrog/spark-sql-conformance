@@ -153,8 +153,8 @@ def main():
     action = cli.add_mutually_exclusive_group()
     action.add_argument("--check", action="store_true", help="verify the packaged suite without writing")
     action.add_argument("--add", nargs="+", metavar="FILE.sql",
-                        help="append complete files from the 0.1 inventory and regenerate the suite")
-    action.add_argument("--all-eligible", action="store_true", help="import the complete 0.1 inventory")
+                        help="append eligible files from the inventory and regenerate the suite")
+    action.add_argument("--all-eligible", action="store_true", help="import every eligible file")
     args = cli.parse_args()
     files = FILES
     if args.all_eligible:

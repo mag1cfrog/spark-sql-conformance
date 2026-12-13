@@ -24,7 +24,7 @@ use serde_json::json;
 use spark_sql_conformance::{
     Case, Expectation, FailureKind, InputMode, Observation, Outcome, Profile, REPORT_VERSION,
     RunReport, SqlDiagnostic, SqlResult, Suite, SuiteReport, apache_queries, documented_examples,
-    leading_sql_condition, registered_queries,
+    leading_sql_condition, registered_queries, regression_queries,
 };
 
 enum Executor {
@@ -272,7 +272,7 @@ const USAGE: &str = "usage: spark-sql-conformance reference [OPTIONS]
        spark-sql-conformance --python-helper > spark_sql_conformance.py
        spark-sql-conformance [OPTIONS] PROGRAM [ARGS...]
 
-  --suite registered|documented|apache|all    Both commands default to all
+  --suite registered|documented|apache|regressions|all    Both commands default to all
   --profile data|schema|full                   Default full. Data ignores top-level names.
                                                Data and schema skip expected SQL errors.
   --inputs sql|arrow                           Default sql. Arrow requires --features arrow.
@@ -399,10 +399,11 @@ fn main() -> ExitCode {
         }
     }
     let names: &[&str] = match selection.to_str() {
-        Some("all") => &["registered", "documented", "apache"],
+        Some("all") => &["registered", "documented", "apache", "regressions"],
         Some("registered") => &["registered"],
         Some("documented") => &["documented"],
         Some("apache") => &["apache"],
+        Some("regressions") => &["regressions"],
         _ => return usage_error("unknown suite"),
     };
     let executor = if reference {
@@ -530,6 +531,7 @@ fn run_suite(
         "registered" => run(executor, name, registered_queries()?, options, baseline),
         "documented" => run(executor, name, documented_examples()?, options, baseline),
         "apache" => run(executor, name, apache_queries()?, options, baseline),
+        "regressions" => run(executor, name, regression_queries()?, options, baseline),
         _ => Err("unknown suite".into()),
     }
 }
@@ -599,6 +601,7 @@ mod tests {
         assert_inputs(&registered_queries()?, "registered");
         assert_inputs(&documented_examples()?, "documented");
         assert_inputs(&apache_queries()?, "apache");
+        assert_inputs(&regression_queries()?, "regressions");
         Ok(())
     }
 }

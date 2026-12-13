@@ -6,7 +6,7 @@ description = "Spark SQL reference queries, input tables and typed results for e
 license = "Apache-2.0"
 repository = "https://github.com/mag1cfrog/spark-sql-conformance"
 homepage = "https://mag1cfrog.github.io/spark-sql-conformance/"
-exclude = [".github/", "release-plz.toml", "docs/**", "!docs/public/sessions.md"]
+exclude = [".github/", "release-plz.toml", "leaderboard/", "docs/*", "!docs/public/", "docs/public/*", "!docs/public/sessions.md"]
 
 [package.metadata.docs.rs]
 all-features = true

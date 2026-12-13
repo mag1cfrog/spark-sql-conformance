@@ -205,7 +205,7 @@ def evaluate(spark, sql, documented, apache=False):
 def execute(spark, request):
     previous = None
     documented = request.get("suite") == "documented"
-    apache = request.get("suite") == "apache"
+    apache = request.get("suite") in ("apache", "regressions")
     session = spark
     for case in request["cases"]:
         mode, views = case["ansi"], case.get("views", [])
@@ -226,7 +226,7 @@ def main():
     os.environ["TZ"] = request["timezone"]
     if hasattr(time, "tzset"):
         time.tzset()
-    apache = request.get("suite") == "apache"
+    apache = request.get("suite") in ("apache", "regressions")
     builder = (
         SparkSession.builder.master("local[2]" if apache else "local[1]")
         .config("spark.ui.enabled", "false")
@@ -248,7 +248,7 @@ def main():
             raise RuntimeError(
                 f"Expected {version}, got PySpark {pyspark.__version__} and Spark {spark.version}"
             )
-        if request.get("suite") in ("documented", "apache"):
+        if request.get("suite") in ("documented", "apache", "regressions"):
             # Error cases report their condition through the protocol. Avoid
             # printing the same stack traces for every expected failure.
             spark.sparkContext.setLogLevel("FATAL")

@@ -138,6 +138,10 @@ fn result_rows(
             for (cell, column) in row.iter_mut().zip(&result.schema) {
                 let Some(text) = cell else { continue };
                 let number = match column.data_type.as_str() {
+                    ty if ty.starts_with("decimal(") => {
+                        crate::sql_result::canonical_decimal(text, ty);
+                        continue;
+                    }
                     "float" => text.parse::<f32>().ok().map(f64::from),
                     "double" => text.parse::<f64>().ok(),
                     _ => None,

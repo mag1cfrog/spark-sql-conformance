@@ -40,6 +40,7 @@ jobs:
       - run: cargo test --locked --all-features
       - run: python -B -m unittest discover -s fixtures
       - run: python -B -m unittest discover -s tests
+      - run: python -B -m unittest discover -s leaderboard
       - name: Verify the published crate builds on its own
         if: runner.os == 'Linux'
         run: cargo package --locked --all-features

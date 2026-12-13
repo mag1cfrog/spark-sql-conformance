@@ -161,7 +161,9 @@ def adapter(mode):
 
     if mode == "rows_only":
         name = batch.get("suite", "registered")
-        assert len(batch["cases"]) == {"registered": 24, "documented": 2680, "apache": apache_counts()[0]}[name]
+        assert len(batch["cases"]) == {
+            "registered": 24, "documented": 2680, "apache": apache_counts()[0], "regressions": 625,
+        }[name]
     reply = []
     for case in batch["cases"]:
         entry = {"id": case["id"], "ansi": case["ansi"]}
@@ -371,14 +373,14 @@ class Cli(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual(report["report_version"], 1)
         self.assertEqual([s["name"] for s in report["suites"]],
-                         ["registered", "documented", "apache"])
+                         ["registered", "documented", "apache", "regressions"])
         total = sum(s["summary"]["total"] for s in report["suites"])
         self.assertEqual(report["summary"]["total"], total)
         self.assertEqual(report["summary"]["passed"], 2)
         rows, errors = apache_counts()
         self.assertEqual(report["coverage"], {
-            "expected_rows": {"passed": 2, "total": 24 + 2680 + rows},
-            "expected_sql_error": {"passed": 0, "total": 184 + errors},
+            "expected_rows": {"passed": 2, "total": 24 + 2680 + rows + 625},
+            "expected_sql_error": {"passed": 0, "total": 184 + errors + 159},
         })
         self.assertEqual(report["suites"][1]["coverage"]["expected_sql_error"]["total"], 184)
         self.assertEqual(report["summary"]["unsupported"], total - 2)
@@ -393,7 +395,7 @@ class Cli(unittest.TestCase):
             report = json.loads(result.stdout)
             self.assertEqual(report["profile"], profile)
             self.assertEqual(report["coverage"]["expected_sql_error"], {"passed": 0, "total": 0})
-            total = 24 + 2680 + apache_counts()[0]
+            total = 24 + 2680 + apache_counts()[0] + 625
             self.assertEqual(report["summary"]["total"], total)
             self.assertEqual(report["summary"]["unsupported"], total - 2)
             self.assertNotIn("cases", report["suites"][0])

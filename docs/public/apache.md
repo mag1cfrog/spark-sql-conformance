@@ -16,8 +16,9 @@ python3 -B fixtures/apache_inventory.py --check "$sql_tests" --require-complete
 ```
 
 These checks read files without starting Spark. A result of **107/107**
-means the suite includes every file eligible for 0.1. The other 242 of
-Spark's 349 default golden files are [deferred](#track-the-01-selection).
+means the suite includes every eligible file. The
+[inventory](#check-import-coverage) explains why the other 242 files
+are deferred.
 
 ## Rebuild the fixtures
 
@@ -52,7 +53,7 @@ enabled. It uses two local workers, four shuffle partitions and the Java
 Changing partitioning or folding the sample inputs early can affect seeded
 random values and floating-point aggregates.
 
-## Track the 0.1 selection
+## Check import coverage
 
 From the crate directory, use Python 3.10 or later to check import progress
 offline. The JSON report lists each file as `imported`, `pending` or
@@ -63,7 +64,7 @@ python3 -B fixtures/apache_inventory.py
 python3 -B fixtures/apache_inventory.py --format json > inventory.json
 ```
 
-The 0.1 target covers 107 of the 349 default golden files in
+The suite covers 107 of the 349 default golden files in
 [Spark 4.2.0](https://github.com/apache/spark/tree/v4.2.0/sql/core/src/test/resources/sql-tests).
 These files contain 6,085 queries that run in ANSI mode and UTC, either
 on their own or with sample data defined by local temporary views.

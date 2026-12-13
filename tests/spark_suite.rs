@@ -75,17 +75,17 @@ fn one_async_executor_runs_all_collections_in_one_pass() -> io::Result<()> {
         },
     ))?;
     assert!(cleared);
-    assert_eq!(calls, 6968);
+    assert_eq!(calls, 7593);
     assert_eq!(
         report
             .suites()
             .iter()
             .map(|s| s.name.as_str())
             .collect::<Vec<_>>(),
-        ["registered", "documented", "apache"]
+        ["registered", "documented", "apache", "regressions"]
     );
     assert_eq!(report.summary().passed, 5);
-    assert_eq!(report.summary().unsupported, 6963);
+    assert_eq!(report.summary().unsupported, 7588);
     assert_eq!(report.row_comparison().data_passed, 5);
     assert_eq!(report.row_comparison().schema_passed, 4);
     assert_eq!(report.row_comparison().column_names_only, 1);
@@ -450,5 +450,24 @@ fn late_blocking_results_fail_and_default_panics_propagate() -> io::Result<()> {
     })?;
     assert_eq!(report.summary().timeout, 1);
     assert!(std::panic::catch_unwind(|| probe().run::<SqlResult>(|_| panic!("default"))).is_err());
+    Ok(())
+}
+
+#[test]
+fn regression_decimals_match_across_renderers_without_losing_scale() -> io::Result<()> {
+    let check = |value: &str| {
+        SparkSuite::regressions()
+            .with_case("regression.decimal-rounding/underflow")
+            .run(|_| {
+                Ok(SqlResult {
+                    names: vec!["result".into(), "try_result".into()],
+                    types: vec![json!("decimal(38,16)"); 2],
+                    rows: vec![vec![json!(value); 2]],
+                })
+            })
+    };
+    assert_eq!(check("0E-16")?.summary().passed, 2);
+    assert_eq!(check("1E-16")?.summary().value_mismatch, 2);
+    assert_eq!(check("0E-15")?.summary().passed, 0);
     Ok(())
 }

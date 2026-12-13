@@ -102,7 +102,7 @@ fn canonical_rows(result: &TypedRows, set: bool) -> Vec<Vec<Value>> {
     let mut rows = result.rows.clone();
     for row in &mut rows {
         for (cell, ty) in row.iter_mut().zip(&result.types) {
-            canonicalize_maps(cell, ty);
+            canonicalize_cell(cell, ty);
             if set && let Some(items) = cell.as_array_mut() {
                 items.sort_by_cached_key(Value::to_string);
             }
@@ -113,28 +113,32 @@ fn canonical_rows(result: &TypedRows, set: bool) -> Vec<Vec<Value>> {
 }
 
 // Map entries can arrive in any order, including inside an ordered array or struct.
-fn canonicalize_maps(cell: &mut Value, ty: &Value) {
+fn canonicalize_cell(cell: &mut Value, ty: &Value) {
+    if let (Value::String(text), Some(ty)) = (&mut *cell, ty.as_str()) {
+        crate::sql_result::canonical_decimal(text, ty);
+        return;
+    }
     let Some(items) = cell.as_array_mut() else {
         return;
     };
     match ty["type"].as_str() {
         Some("array") => {
             for item in items {
-                canonicalize_maps(item, &ty["elementType"]);
+                canonicalize_cell(item, &ty["elementType"]);
             }
         }
         Some("struct") => {
             if let Some(fields) = ty["fields"].as_array() {
                 for (item, field) in items.iter_mut().zip(fields) {
-                    canonicalize_maps(item, &field["type"]);
+                    canonicalize_cell(item, &field["type"]);
                 }
             }
         }
         Some("map") => {
             for pair in items.iter_mut() {
                 if let Some([key, value]) = pair.as_array_mut().map(Vec::as_mut_slice) {
-                    canonicalize_maps(key, &ty["keyType"]);
-                    canonicalize_maps(value, &ty["valueType"]);
+                    canonicalize_cell(key, &ty["keyType"]);
+                    canonicalize_cell(value, &ty["valueType"]);
                 }
             }
             items.sort_by_cached_key(Value::to_string);
@@ -219,6 +223,24 @@ mod tests {
         assert_eq!(errors, 184);
         assert_eq!(modes[0].len(), 1432);
         assert_eq!(modes[0], modes[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn typed_decimals_match_across_renderers_without_float_rounding() -> serde_json::Result<()> {
+        let case: Case<Outcome<TypedRows>> = serde_json::from_value(json!({
+            "id":"decimal", "ansi":true, "sql":"SELECT amount",
+            "result":{"types":["decimal(38,10)"], "rows":[["-1.230E-7"], ["9007199254740992.0000000001"]]}
+        }))?;
+        let actual = |value: &str| Outcome::Success {
+            result: TypedRows {
+                types: vec![json!("decimal(38,10)")],
+                rows: vec![vec![json!(value)], vec![json!("-0.0000001230")]],
+            },
+        };
+        assert!(case.matches(&actual("90071992547409920000000001E-10"), None));
+        assert!(!case.matches(&actual("90071992547409920000000002E-10"), None));
+        assert!(!case.matches(&actual("90071992547409920000000001E-11"), None));
         Ok(())
     }
 
