@@ -1,0 +1,14 @@
+{
+  "spark_version": "4.3.0",
+  "spark_revision": "98bc0212c94705434471627068f41e374ccab143",
+  "pyarrow": "26.0.1",
+  "sha256": {
+    "registered-queries.json": "7f5f3734c0ff92432fb34a4ce172c54896e269b859005f366f8f3ffc55911abf",
+    "documented.json": "531b35ae9d91e7af9e6062a154d94a2ec5b6eaa40819eb1eec1fd2ecd247331a",
+    "regressions.json": "b43c4f7dec155cf385f86cfd28347b41d512d91d524f4228ef442e7569c3ee02",
+    "apache.json": "b29aa771d6fd0e2ceaa18578823165b6ad448ae89d0cf3e5e81ab1db8f00e014",
+    "apache-files.txt": "cdc96539ba844eb1bd4a03d58bf5d357ef57ba149d615351614167f91197b18a",
+    "apache-inventory.json": "9c17d3ee8d57145feeac73ba9103ebaecb432c6e3356f706f656f7c102d6c50e",
+    "arrow-inputs.json": "15201996dc0bfbe712fee8e751cac0904615a58409a70ea1b2729cf5ad19f90c"
+  }
+}

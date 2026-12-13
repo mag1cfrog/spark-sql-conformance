@@ -50,6 +50,7 @@ jobs:
     outputs:
       java: ${{ github.event_name != 'pull_request' || steps.paths.outputs.java == 'true' }}
       spark: ${{ github.event_name != 'pull_request' || steps.paths.outputs.spark == 'true' }}
+      versions: ${{ steps.references.outputs.versions }}
     steps:
       - uses: dorny/paths-filter@v4
         if: github.event_name == 'pull_request'
@@ -60,23 +61,43 @@ jobs:
               - '.github/ApacheProbe.java'
               - '.github/workflows/ci.yml'
               - '.github/workflows/release-plz.yml'
+              - 'fixtures/**'
+              - 'src/version.rs'
+              - 'adapters/run_pyspark.py'
+              - 'examples/verify_reference.rs'
             spark:
               - 'src/**'
               - 'fixtures/**'
               - 'adapters/**'
+              - 'examples/verify_reference.rs'
               - 'tests/**'
               - 'Cargo.*'
               - '.cargo/**'
               - '.github/**'
               - '.gitattributes'
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /fixtures/references/*/manifest.json
+      - name: List bundled Spark releases
+        id: references
+        run: |
+          versions=$(jq -ces 'map(.spark_version) | select(length > 0)' fixtures/references/*/manifest.json)
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
 
   reference:
-    name: Spark 4.2.0 reference
+    name: Spark ${{ matrix.spark }} reference
     needs: changes
     if: needs.changes.outputs.spark == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        spark: ${{ fromJSON(needs.changes.outputs.versions) }}
     env:
+      SPARK_VERSION: ${{ matrix.spark }}
       TZ: UTC
       SPARK_LOCAL_IP: 127.0.0.1
       UV_PYTHON: '3.12'
@@ -92,36 +113,22 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
-      - name: Fetch Spark v4.2.0 SQL tests
-        uses: actions/checkout@v5
-        with:
-          repository: apache/spark
-          ref: 32f7299601108917fb01920a54e084595b7b3bf8
-          sparse-checkout: sql/core/src/test/resources/sql-tests
-          path: target/spark
-          persist-credentials: false
-      - name: Check the inventory and every imported golden answer
-        run: |
-          sql_tests=target/spark/sql/core/src/test/resources/sql-tests
-          python3 -B fixtures/apache_inventory.py --check "$sql_tests" --require-complete
-          python3 -B fixtures/import_apache.py "$sql_tests" --check
-      - name: Rebuild the Arrow input tables with PySpark
-        run: uv run --script fixtures/capture_arrow_inputs.py --check
       - name: Verify the exported Python helper with Arrow
+        if: strategy.job-index == 0
         run: uv run --no-project --python 3.12 --with pyarrow==26.0.1 python -B tests/test_python_helper.py
-      - name: Check all suites with PySpark
-        run: cargo run --locked -- reference --profile full
+      - name: Check Spark sources, golden answers, Arrow inputs and all suites with PySpark
+        run: python3 -B fixtures/reference.py verify "$SPARK_VERSION"
 
       - name: Cross-check the Apache suite from Java
         if: needs.changes.outputs.java == 'true'
         run: |
-          SPARK_HOME=$(uv run --no-project --with 'pyspark==4.2.0' python -c \
+          SPARK_HOME=$(uv run --no-project --with "pyspark==$SPARK_VERSION" python -c \
             'import pathlib, pyspark; print(pathlib.Path(pyspark.__file__).parent)')
           export SPARK_HOME
           mkdir -p target/java
           javac -proc:none -cp "$SPARK_HOME/jars/*" -d target/java .github/ApacheProbe.java
           jar cf target/apache-probe.jar -C target/java .
-          cargo run --locked -- run --suite apache --profile full -- \
+          cargo run --locked -- run --spark-version "$SPARK_VERSION" --suite apache --profile full -- \
             "$SPARK_HOME/bin/spark-submit" --class ApacheProbe "$PWD/target/apache-probe.jar"
 
   required:

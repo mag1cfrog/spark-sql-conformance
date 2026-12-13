@@ -67,7 +67,7 @@ def spark_sources(version, checkout):
     return checkout / SQL_TESTS, revision
 
 
-def golden_files(version, root, *, bundled=False):
+def golden_files(version, root):
     snapshot = inventory.scan(root, version)
     inventory.validate_snapshot(snapshot)
     files = [name for name, row in snapshot["files"].items() if row["group"] in import_apache.IN_SCOPE]
@@ -77,18 +77,7 @@ def golden_files(version, root, *, bundled=False):
     previous = selection.read_text(encoding="utf-8").splitlines() if selection.exists() else []
     if len(previous) != len(set(previous)) or not set(previous) <= set(files):
         raise ValueError(f"previous Spark {version} selection has duplicates or lost coverage")
-    if bundled:
-        # A published selection can predate support for a new group of
-        # queries. Check it against the exact source files it recorded.
-        pinned = load(selection.with_name("apache-inventory.json"))
-        inventory.validate_snapshot(pinned)
-        for key, row in snapshot["files"].items():
-            if row["sha256"] != pinned["files"][key]["sha256"]:
-                raise ValueError(f"Spark source differs for {key}")
-        snapshot = pinned
-        names = previous
-    else:
-        names = [*previous, *(p for p in files if p not in previous)]
+    names = [*previous, *(p for p in files if p not in previous)]
     stems = [name.removesuffix(".sql") for name in names]
     data = import_apache.export(root, stems, snapshot["files"], version)
     stats = inventory.report(snapshot, json.loads(data), stems)
@@ -236,14 +225,12 @@ def read_reference(value):
     bundled = re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value)
     directory = REFERENCES / value if bundled else Path(value).resolve()
     manifest_path = directory / "manifest.json"
-    manifest = None
-    if manifest_path.exists() or not bundled:
-        manifest = load(manifest_path)
-        if manifest["sha256"] != digests(directory):
-            raise ValueError(f"reference hashes differ from {manifest_path}")
+    manifest = load(manifest_path)
+    if manifest["sha256"] != digests(directory):
+        raise ValueError(f"reference hashes differ from {manifest_path}")
     suites = {k: load(directory / f"{v}.json") for k, v in SUITES.items()}
     version = version_number(suites["registered"]["spark_version"])
-    if (bundled and value != version) or (manifest and manifest["spark_version"] != version):
+    if (bundled and value != version) or manifest["spark_version"] != version:
         raise ValueError(f"version mismatch in {directory}")
     for name, suite in suites.items():
         if suite["spark_version"] != version or suite["timezone"] != "UTC" or not suite["cases"]:
@@ -260,10 +247,10 @@ def read_reference(value):
 def verify(value, checkout):
     directory, version, suites, manifest = read_reference(value)
     root, revision = spark_sources(version, checkout)
-    if manifest and (manifest["spark_revision"] != revision or manifest["pyarrow"] != PYARROW):
-        raise ValueError("candidate uses a different Spark revision or PyArrow version")
-    for name, data in golden_files(version, root, bundled=directory == REFERENCES / version).items():
-        if (directory / name).read_text(encoding="utf-8") != data:
+    if manifest["spark_revision"] != revision or manifest["pyarrow"] != PYARROW:
+        raise ValueError("reference uses a different Spark revision or PyArrow version")
+    for name, data in golden_files(version, root).items():
+        if (directory / name).read_bytes() != data.encode("utf-8"):
             raise ValueError(f"{name} differs from Spark {version} or the selected scope")
     for name in ("registered", "documented", "regressions"):
         request, unordered = inputs(name, version)
@@ -276,8 +263,14 @@ def verify(value, checkout):
                 raise ValueError(f"unexpected {name} query or ordering at {q['id']}")
     subprocess.run([*python(version), HERE / "capture_arrow_inputs.py", "--directory", directory, "--check"],
                    stdout=sys.stderr, check=True)
-    subprocess.run(["cargo", "run", "--quiet", "--locked", "--example", "verify_reference", "--",
-                    directory, *python(version), ADAPTER], cwd=ROOT, check=True)
+    # Exercise the public CLI for every bundled release. Only unbundled
+    # candidates need the example that loads an arbitrary directory.
+    if directory == REFERENCES / version:
+        args = ["--", "reference", "--spark-version", version, "--profile", "full", "--format", "json"]
+    else:
+        args = ["--example", "verify_reference", "--", directory, *python(version), ADAPTER]
+    subprocess.run(["cargo", "run", "--quiet", "--locked", *args], cwd=ROOT,
+                   env={**os.environ, "UV_PYTHON": "3.12"}, check=True)
 
 
 def file_changes(old, new):

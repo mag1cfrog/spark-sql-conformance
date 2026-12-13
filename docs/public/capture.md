@@ -4,6 +4,19 @@ Run these commands from the repository root with Git, Python 3.10 or
 later, `uv`, Java 21 and Cargo. You can record a Spark release before
 adding it to the Rust library. You do not need an engine checkout.
 
+## Check a bundled release
+
+```sh
+python3 fixtures/reference.py diff 4.2.0 4.3.0
+python3 fixtures/reference.py verify 4.3.0 > verified.json
+```
+
+`diff` reads local files. `verify` checks the file hashes, rebuilds the
+Apache selection and Arrow inputs, then runs the CLI against PySpark.
+CI reads `fixtures/references/*/manifest.json` to run this check for
+each bundled release. Changes to reference data also trigger a separate
+Java run of the Apache suite, as do weekly and pre-release checks.
+
 ## Record and verify a candidate
 
 ```sh

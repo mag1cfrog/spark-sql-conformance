@@ -1,22 +1,25 @@
 # Test suite coverage
 
-The four suites check **9,757 executions** of **7,812 distinct SQL
-statements** against Apache Spark 4.2.0. Some examples share the same
-SQL. Each ANSI setting is a separate execution.
+Choose a [Spark release](cli.md#choose-a-spark-release) before comparing
+engines. The Apache tests change between releases, and the same SQL can
+produce different answers. Some examples share the same SQL. Each ANSI
+setting counts as a separate execution.
+
+| Spark release | Distinct SQL statements | Expected results | Expected errors | Executions |
+| --- | ---: | ---: | ---: | ---: |
+| 4.2.0 (default) | 7,812 | 7,593 | 2,164 | **9,757** |
+| 4.3.0 | 7,865 | 7,652 | 2,150 | **9,802** |
+
+The registered, documented and regression suites use the same queries
+on both releases. Each release has its own recorded answers.
 
 | Suite | Expected results | Expected errors | Total |
 | --- | ---: | ---: | ---: |
 | `registered` | 24 | 0 | 24 |
 | `documented` | 2,680 | 184 | 2,864 |
-| `apache` | 4,264 | 1,821 | 6,085 |
+| `apache` on 4.2.0 | 4,264 | 1,821 | 6,085 |
+| `apache` on 4.3.0 | 4,323 | 1,807 | 6,130 |
 | `regressions` | 625 | 159 | 784 |
-| **All suites** | **7,593** | **2,164** | **9,757** |
-
-For [Spark 4.3.0](cli.md#choose-a-spark-release), the Apache suite has
-5,833 cases. The other suites use the same SQL with answers recorded on
-4.3.0. In total, Spark returns rows for 7,405 cases and errors for 2,100.
-Different releases can include different queries, so compare engine
-scores within one release.
 
 Run `spark-sql-conformance reference --format json > reference.json` with
 Java 21 and `uv` to verify the full selection against PySpark. Run
@@ -39,7 +42,7 @@ top-level names. See [how to rebuild the answers](capture.md).
 ## Apache golden files
 
 The [Apache suite](apache.md) covers 107 of 349 default golden files
-in Spark 4.2.0 and 105 of 367 in Spark 4.3.0. Each query runs with
+in Spark 4.2.0 and 106 of 367 in Spark 4.3.0. Each query runs with
 ANSI on in UTC, either on its own or with local temporary views.
 Each ID keeps the original file path and statement number. Gaps in
 numbering account for view setup and cleanup.
@@ -57,18 +60,10 @@ and other SQL behavior. The checker compares recorded column names,
 types and rows or the SQL error condition.
 
 The [source cases](https://github.com/mag1cfrog/delta-arrow-reader/tree/b6a240d847c30a5597c9660ad73c3fb35a4242fc/crates/delta-arrow-reader-spark-sql/tests/fixtures)
-come from work on Sail compatibility. Eight queries already run in both
-ANSI modes in the documented suite. The importer skips those queries
-and records fresh answers with PySpark. To refresh the snapshot, point
-`FIXTURES` at the linked directory in a trusted checkout. Review the SQL
-in `sail-regressions` and `function-resolution` first.
-
-```sh
-mkdir -p target
-python3 -B fixtures/import_regressions.py "$FIXTURES" target/regressions.json
-diff -u fixtures/references/4.2.0/regressions.json target/regressions.json
-cargo run --locked -- reference --suite regressions
-```
+come from work on Sail compatibility. The import skipped eight queries
+already covered in both ANSI modes by the documented suite. The
+[reference tool](capture.md) reads the remaining queries from
+`fixtures/regression-queries.json` and records fresh answers with PySpark.
 
 ## Export the registered suite to SQLLogicTest
 

@@ -15,6 +15,43 @@ import reference_diff
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_ci_discovers_every_release_with_exact_sources_and_complete_goldens(self):
+        dirs = {p.name for p in reference.REFERENCES.iterdir() if p.is_dir()}
+        self.assertEqual(dirs, set(reference.REVISIONS))
+        for version, revision in reference.REVISIONS.items():
+            with self.subTest(version=version):
+                directory, _, suites, manifest = reference.read_reference(version)
+                self.assertEqual(manifest["spark_revision"], revision)
+                self.assertEqual(manifest["pyarrow"], reference.PYARROW)
+                snapshot = reference.load(directory / "apache-inventory.json")
+                apache_inventory.validate_snapshot(snapshot)
+                files = (directory / "apache-files.txt").read_text(encoding="utf-8").splitlines()
+                selection = [f.removesuffix(".sql") for f in files]
+                data = apache_inventory.report(snapshot, suites["apache"], selection)
+                self.assertEqual(data["counts"]["pending"]["files"], 0)
+
+    def test_verify_uses_the_public_cli_only_for_bundled_releases(self):
+        version = "4.3.0"
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp)
+            for f in [*reference.FILES, "manifest.json"]:
+                (candidate / f).write_bytes((reference.REFERENCES / version / f).read_bytes())
+            with (patch.object(reference, "spark_sources", return_value=(None, reference.REVISIONS[version])),
+                  patch.object(reference, "golden_files", return_value={}) as golden,
+                  patch.object(reference.subprocess, "run") as run):
+                reference.verify(version, None)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[argv.index("--") + 1:],
+                                 ["reference", "--spark-version", version, "--profile", "full", "--format", "json"])
+                reference.verify(tmp, None)
+                self.assertIn("verify_reference", run.call_args.args[0])
+                self.assertIn(candidate.resolve(), run.call_args.args[0])
+                run.reset_mock()
+                golden.return_value = {"apache-files.txt": "more.sql\n"}
+                with self.assertRaisesRegex(ValueError, "apache-files.txt differs"):
+                    reference.verify(version, None)
+                run.assert_not_called()
+
     def test_sources_reproduce_inputs_without_answers(self):
         for version in reference.REVISIONS:
             for name in ("registered", "documented", "regressions"):
@@ -34,7 +71,7 @@ class ReferenceTests(unittest.TestCase):
                             obs["result"] = {k: c[k] for k in ("schema", "rows")}
                         replies.append(obs)
                     data = reference.capture_rows(req, unordered, json.dumps(replies))
-                    self.assertEqual(json.loads(data), saved)
+                    self.assertEqual(data.encode(), path.read_bytes())
 
     def test_new_spark_error_is_recorded_without_matching_the_old_condition(self):
         req, unordered = reference.inputs("regressions", "4.4.0")

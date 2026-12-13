@@ -278,7 +278,7 @@
     "thetasketch.sql": {"group": "commands", "blocks": 116, "sha256": "3c4a284f266cc0d58a8ae47d5e4842667dc6c666c2e3ff66510e358a392e9633"},
     "time-bucket.sql": {"group": "configuration", "blocks": 74, "sha256": "d6b9c5c6a53090754fd2df16bd21fb00aa2197b8c91f1040dc39870018776d8a"},
     "time-window.sql": {"group": "static_inputs", "blocks": 96, "sha256": "3d77dc674ac40c2fe5846f88a3b49434edfe8cb7d76ca56d0ff885c3bd1e7476", "setup": [1, 25], "expected_errors": 36},
-    "time.sql": {"group": "commands", "blocks": 309, "sha256": "3c761429b3d202e53455df59a1e1a9c4918ed2382f3281db0634abdd409e852c"},
+    "time.sql": {"group": "static_inputs", "blocks": 309, "sha256": "3c761429b3d202e53455df59a1e1a9c4918ed2382f3281db0634abdd409e852c", "read_only_blocks": 300, "setup": [1, 2, 3], "expected_errors": 50},
     "timestamp-ltz-nanos.sql": {"group": "configuration", "blocks": 191, "sha256": "615d919394acd3b996ed782af851d38fe5f8804c53130d3ca02b738a2c067d89"},
     "timestamp-ltz.sql": {"group": "configuration", "blocks": 22, "sha256": "9de2f85323bfdffa173531093981e2453e74951466b8d2a78d36322693457b18"},
     "timestamp-ntz-nanos.sql": {"group": "configuration", "blocks": 177, "sha256": "d5804322101ea0eb22ff183e45f5366e48e73d11571e7edfbc0a85f5aca60817"},

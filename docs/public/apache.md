@@ -40,7 +40,9 @@ The importer checks hashes for the SQL input and golden output, then
 matches each statement in sequence. It selects the Java 21 output for
 `try_aggregates.sql`. A conversion failure stops the batch before writing.
 Review `apache-files.txt` and `apache.json` together in
-`fixtures/references/4.2.0/`.
+`fixtures/references/4.2.0/`. If the selection changes, [record and
+verify a candidate](capture.md) to refresh the Arrow inputs and manifest
+before committing the files.
 Without flags the importer rebuilds the current file list. Use `--add`
 with paths relative to `sql-tests/inputs` to add individual eligible files.
 
@@ -92,7 +94,7 @@ Use `reference` to check answers against PySpark.
 
 A file can contain a self-contained group of reads followed by writes.
 For example, Spark 4.3.0 adds table writes to the end of `time.sql`.
-The candidate importer keeps the first 300 blocks, which define three
+The suite includes the first 300 blocks, which define three
 views and run 297 queries. It defers the last nine blocks, including
 the reads that depend on those writes. The `read_only_blocks` boundary
 applies only to the reviewed hash of both source files. If either file

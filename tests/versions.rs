@@ -51,7 +51,7 @@ fn version_selects_real_answers_for_the_same_sql() -> io::Result<()> {
 
 #[test]
 fn all_collections_share_one_release() -> io::Result<()> {
-    for (version, total) in [(SparkVersion::V4_2, 9757), (SparkVersion::V4_3, 9505)] {
+    for (version, total) in [(SparkVersion::V4_2, 9757), (SparkVersion::V4_3, 9802)] {
         let run = SparkSuite::all()
             .with_spark_version(version)
             .run::<SqlResult>(|case| {

@@ -103,3 +103,4 @@ vector-distance.sql
 vector-norm.sql
 window-with-aggregates.sql
 xml-functions.sql
+time.sql
