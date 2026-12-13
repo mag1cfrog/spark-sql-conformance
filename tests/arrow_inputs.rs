@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use spark_sql_conformance::{
     ArrowResult, ExecutionError, InputMode, Profile, SparkSuite, SqlResult, apache_queries,
-    arrow_input, documented_examples, registered_queries, suite_sha256,
+    arrow_input, documented_examples, registered_queries, regression_queries, suite_sha256,
 };
 
 #[test]
@@ -16,6 +16,7 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
         InputMode::Arrow.request(&registered_queries()?, "registered")?,
         InputMode::Arrow.request(&documented_examples()?, "documented")?,
         InputMode::Arrow.request(&apache_queries()?, "apache")?,
+        InputMode::Arrow.request(&regression_queries()?, "regressions")?,
     ];
     let mut groups = BTreeMap::new();
     let mut queries = Vec::new();
@@ -114,7 +115,7 @@ fn rust_and_cli_receive_the_same_selected_streams_and_original_sql() -> io::Resu
             Err(ExecutionError::unsupported("inspection only"))
         })?;
     assert_eq!(report.input_mode(), InputMode::Arrow);
-    assert_eq!(report.summary().total, 8973);
+    assert_eq!(report.summary().total, 9757);
     assert_eq!(with_tables, 4688);
     assert!(queries.next().is_none() && cleared);
     Ok(())

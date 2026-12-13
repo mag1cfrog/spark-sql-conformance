@@ -1,6 +1,6 @@
 # Test suite coverage
 
-The three suites check **8,973 executions** of **7,420 distinct SQL
+The four suites check **9,757 executions** of **7,812 distinct SQL
 statements** against Apache Spark 4.2.0. Some examples share the same
 SQL. Each ANSI setting is a separate execution.
 
@@ -9,7 +9,8 @@ SQL. Each ANSI setting is a separate execution.
 | `registered` | 24 | 0 | 24 |
 | `documented` | 2,680 | 184 | 2,864 |
 | `apache` | 4,264 | 1,821 | 6,085 |
-| **All suites** | **6,968** | **2,005** | **8,973** |
+| `regressions` | 625 | 159 | 784 |
+| **All suites** | **7,593** | **2,164** | **9,757** |
 
 Run `spark-sql-conformance reference --format json > reference.json` with
 Java 21 and `uv` to verify the full selection against PySpark. Run
@@ -35,6 +36,28 @@ The [Apache suite](apache.md) covers 107 of Spark's 349 default golden
 files. Each query runs with ANSI on in UTC, either on its own or with
 local temporary views. Each ID keeps the original file path and statement
 number. Gaps in numbering account for view setup and cleanup.
+
+## SQL regressions
+
+Run `spark-sql-conformance run --suite regressions -- ./my-engine`
+to check 392 standalone queries with ANSI off and on. These cases cover
+decimal rounding, map lookups, window frames, aggregates, nested intervals
+and other SQL behavior. The checker compares recorded column names,
+types and rows or the SQL error condition.
+
+The [source cases](https://github.com/mag1cfrog/delta-arrow-reader/tree/b6a240d847c30a5597c9660ad73c3fb35a4242fc/crates/delta-arrow-reader-spark-sql/tests/fixtures)
+come from work on Sail compatibility. Eight queries already run in both
+ANSI modes in the documented suite. The importer skips those queries
+and records fresh answers with PySpark. To refresh the snapshot, point
+`FIXTURES` at the linked directory in a trusted checkout. Review the SQL
+in `sail-regressions` and `function-resolution` first.
+
+```sh
+mkdir -p target
+python3 -B fixtures/import_regressions.py "$FIXTURES" target/regressions.json
+diff -u fixtures/regressions.json target/regressions.json
+cargo run --locked -- reference --suite regressions
+```
 
 ## Export the registered suite to SQLLogicTest
 

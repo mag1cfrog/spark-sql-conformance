@@ -7,7 +7,7 @@ and Arrow](https://mag1cfrog.github.io/spark-sql-conformance/rust/).
 The [user guide](https://mag1cfrog.github.io/spark-sql-conformance/)
 covers the CLI and [test suites](https://mag1cfrog.github.io/spark-sql-conformance/suites/).
 
-## Run all three suites
+## Run all suites
 
 Add the checker to your engine's test dependencies.
 
@@ -16,8 +16,8 @@ cargo add --dev spark-sql-conformance
 ```
 
 `SparkSuite::all()` sends each query to the same callback. To run one
-suite, use `SparkSuite::registered()`, `SparkSuite::documented()` or
-`SparkSuite::apache()` instead. This example checks rows and types for
+suite, use `SparkSuite::registered()`, `SparkSuite::documented()`,
+`SparkSuite::apache()` or `SparkSuite::regressions()`. This example checks rows and types for
 queries where Spark returned data. Use `Profile::Full` to include
 column names and expected SQL errors.
 
@@ -166,8 +166,8 @@ Returning an outer `Err` stops the suite.
 
 ## Select a suite and profile
 
-`registered_queries()` supplies two input views. Both this suite and
-`apache_queries()` expect `Outcome<QueryResult>`. For `documented_examples()`,
+`registered_queries()` supplies two input views. This suite,
+`apache_queries()` and `regression_queries()` expect `Outcome<QueryResult>`. For `documented_examples()`,
 return `Outcome<TypedRows>` instead. For `apache_queries()`, register
 `query.views` in order using each view's `name` and `sql`. Start a clean
 session when the list changes, even if it becomes empty. Consecutive

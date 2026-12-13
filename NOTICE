@@ -16,3 +16,16 @@ Copyright 2014 and onwards The Apache Software Foundation.
 
 This product includes software developed at
 The Apache Software Foundation (http://www.apache.org/).
+
+fixtures/regressions.json includes SQL adapted from Delta Arrow Reader
+(function-resolution and sail-regressions), including examples adapted
+from Sail. The checker records the answers separately with Apache Spark.
+https://github.com/mag1cfrog/delta-arrow-reader/tree/b6a240d847c30a5597c9660ad73c3fb35a4242fc/crates/delta-arrow-reader-spark-sql/tests/fixtures
+https://github.com/lakehq/sail/tree/v0.8.0
+
+delta-arrow-reader
+
+This product originates in Delta Funnel:
+https://github.com/mag1cfrog/delta-funnel
+
+See docs/content/provenance.md for the exact source and extraction history.

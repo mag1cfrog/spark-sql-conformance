@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{
     Expectation, InputMode, Observation, Outcome, Profile, RunReport, SetupFailure, SqlResult,
     Suite, SuiteReport, View, apache_queries, documented_examples, registered_queries,
-    window::micros,
+    regression_queries, window::micros,
 };
 
 /// One query and the complete ordered list of tables it needs. Only the
@@ -228,6 +228,14 @@ impl SparkSuite {
         }
     }
 
+    /// Check standalone SQL regressions in both ANSI modes.
+    pub fn regressions() -> Self {
+        Self {
+            collection: Some("regressions"),
+            ..Self::all()
+        }
+    }
+
     /// Supply Spark's materialized input tables to the callback. Only
     /// setup changes. Execute the original query SQL in the engine.
     #[cfg(feature = "arrow")]
@@ -319,6 +327,15 @@ impl<T> SparkSuite<T> {
         if includes("apache") {
             self.collect("apache", apache_queries()?, &mut execute, &mut reports)
                 .await?;
+        }
+        if includes("regressions") {
+            self.collect(
+                "regressions",
+                regression_queries()?,
+                &mut execute,
+                &mut reports,
+            )
+            .await?;
         }
         RunReport::from_suites(reports)
     }

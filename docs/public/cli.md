@@ -31,7 +31,7 @@ spark-sql-conformance --python-helper > spark_sql_conformance.py
 
 | Option | Effect |
 | --- | --- |
-| `--suite` | Select `registered`, `documented`, `apache` or `all`. See [coverage](suites.md). |
+| `--suite` | Select `registered`, `documented`, `apache`, `regressions` or `all`. See [coverage](suites.md). |
 | `--case ID` | Match an exact case ID from a report. |
 | `--ansi true` or `--ansi false` | Select one recorded setting. Omit it to run all available settings. |
 | `--profile` | Compare [data, schema or full results](profiles.md). |
@@ -58,7 +58,7 @@ spark-sql-conformance run --case 'typeCoercion/native/division.sql#2' \
 
 Install `uv` and Java 21. Once installed, the CLI works outside the
 repository. The first command checks 24 cases. The second checks all
-8,973 and saves a report.
+9,757 and saves a report.
 
 ```sh
 spark-sql-conformance reference --suite registered

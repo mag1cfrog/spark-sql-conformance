@@ -12,7 +12,7 @@ or an [Arrow IPC stream](#arrow-results). For a per-query deadline,
 
 | Field | Meaning |
 | --- | --- |
-| `suite` | `documented` or `apache`. An absent field means `registered`. |
+| `suite` | `documented`, `apache` or `regressions`. An absent field means `registered`. |
 | `spark_version` | Spark release used to record the answers. |
 | `timezone` | Session time zone, currently `UTC`. |
 | `tables` | Map from view name to SQL for the whole suite. |
@@ -106,7 +106,7 @@ UTC first. For `timestamp_ntz`, send the local date and time without a
 zone.
 
 You can also use the suite-specific formats for
-[registered and Apache queries](#registered-and-apache-results) or
+[registered, Apache and regression queries](#registered-apache-and-regression-results) or
 [documented examples](#documented-results). Choose one format per result.
 
 ## Arrow results
@@ -146,9 +146,10 @@ Invalid base64, truncated streams and incompatible types count as
 `runner_error` for that case. Mixing `ipc_base64` and `rows` in one result
 or running a CLI built without `arrow` stops the batch without a score.
 
-## Registered and Apache results
+## Registered, Apache and regression results
 
-Return the executed columns in `result.schema` and rows in `result.rows`.
+Use this format for `registered`, `apache` and `regressions`. Return the
+executed columns in `result.schema` and rows in `result.rows`.
 The example below is a single observation. Wrap all observations in an array.
 
 ```json
@@ -166,13 +167,15 @@ You can keep diagnostic fields such as `result.elapsed_ms` in this
 format. Do not combine `schema` with `names`, `types` or `ipc_base64`.
 
 Send rows in execution order. The checker accepts any order for Apache
-queries without an outer `ORDER BY`. It always counts duplicates.
+queries without an outer `ORDER BY` and regression cases marked
+`unordered` in the fixture. It always counts duplicates.
 
 - Encode non-null cells as text. Use JSON `null` for SQL NULL and
   `"NULL"` for the four-letter string.
 - Use `byte`, `short`, `integer` and `long` for top-level integer types.
-  Preserve decimal scale and use lowercase booleans. The checker compares
-  finite floats at their declared width without a tolerance.
+  Use lowercase booleans and preserve decimal scale. For example, both
+  `0E-16` and `0.0000000000000000` represent zero at scale 16. The checker
+  compares finite floats at their declared width without a tolerance.
 - Encode binary as base64 and dates as `YYYY-MM-DD`. Use UTC for timestamps,
   with a space between date and time and six fractional digits when
   microseconds are nonzero.

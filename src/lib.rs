@@ -48,6 +48,12 @@ pub fn apache_queries() -> serde_json::Result<Suite<Outcome<QueryResult>>> {
     serde_json::from_str(include_str!("../fixtures/apache.json"))
 }
 
+/// Standalone SQL regressions with both ANSI settings, checked against PySpark.
+/// Each case records the executed column names and types or an error condition.
+pub fn regression_queries() -> serde_json::Result<Suite<Outcome<QueryResult>>> {
+    serde_json::from_str(include_str!("../fixtures/regressions.json"))
+}
+
 /// Reference results for queries sharing one set of logical inputs.
 #[derive(Debug, Deserialize)]
 pub struct Suite<T = QueryResult> {
@@ -80,7 +86,7 @@ pub struct Case<T = QueryResult> {
     /// Complete ordered set of local inputs for this case, in addition to suite tables.
     #[serde(default)]
     pub views: Vec<View>,
-    /// Apache golden rows may be permuted when the outer query has no ORDER BY.
+    /// Compare the rows as a multiset when their order is unspecified.
     #[serde(default)]
     pub unordered: bool,
     /// Spark reference answer for this query and ANSI mode.
