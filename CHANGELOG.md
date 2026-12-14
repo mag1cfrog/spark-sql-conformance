@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.2.1](https://github.com/mag1cfrog/spark-sql-conformance/compare/v0.2.0...v0.2.1) - 2026-12-14
+
+### Added
+
+- track guide visits and leaderboard interactions with Umami ([#11](https://github.com/mag1cfrog/spark-sql-conformance/pull/11))
+
 ## [0.2.0](https://github.com/mag1cfrog/spark-sql-conformance/compare/v0.1.0...v0.2.0) - 2026-12-13
 
 ### Added
