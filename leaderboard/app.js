@@ -1,4 +1,5 @@
 'use strict';
+const track = window.trackLeaderboard ?? (() => {});
 const $ = id => document.getElementById(id);
 const data = JSON.parse($('results').textContent);
 const selectors = [$('spark'), $('compare-spark')];
@@ -245,8 +246,13 @@ function examples() {
 }
 
 function selectOrder(key) {
-    if (Object.hasOwn(profiles, key)) profile = key;
-    else if (Object.hasOwn(suites, key)) $('suite').value = key;
+    if (Object.hasOwn(profiles, key) && profile !== key) {
+        profile = key;
+        track('change_profile', {profile});
+    } else if (Object.hasOwn(suites, key) && $('suite').value !== key) {
+        $('suite').value = key;
+        track('change_suite', {suite: key});
+    }
     page = 0;
     render();
 }
@@ -259,6 +265,7 @@ for (const control of selectors) {
         setReference(control.value);
         const keep = id => id === 'spark-' + spark ? 'spark-' + previous : id;
         render(keep($('left').value), keep($('right').value));
+        track('change_spark', {spark});
     };
 }
 window.onpopstate = () => {
@@ -266,12 +273,16 @@ window.onpopstate = () => {
 };
 $('modes').onclick = e => {
     if (!e.target.dataset.mode) return;
+    if (mode !== e.target.dataset.mode) track('change_inputs', {inputs: e.target.dataset.mode});
     mode = e.target.dataset.mode;
     page = 0;
     expanded = '';
     render();
 };
-$('suite').onchange = () => selectOrder(profile);
+$('suite').onchange = () => {
+    selectOrder(profile);
+    track('change_suite', {suite: $('suite').value});
+};
 $('key').onclick = e => {
     const btn = e.target.closest('button');
     if (!btn) return;
@@ -294,12 +305,20 @@ $('extras').onchange = () => {
     chart();
     table();
 };
+// Record explicit comparisons only. Rendering also computes a default pair.
+function trackComparison() {
+    const pair = [$('left').value, $('right').value]
+        .map(id => id === 'spark' ? 'spark-' + spark : id).sort().join(' vs ');
+    track('compare_engines', {pair, spark, inputs: mode, profile});
+}
+document.querySelector('nav a[href="#compare"]')?.addEventListener('click', trackComparison);
 function inspectSpark(id, selected = profile) {
     profile = selected;
     group = 1;
     page = 0;
     $('lookup').value = '';
     render('spark', id);
+    trackComparison();
     location.hash = 'compare';
     $('compare').scrollIntoView();
     $('left').focus({preventScroll:true});
@@ -321,6 +340,7 @@ $('table').onclick = e => {
         page = 0;
         $('lookup').value = '';
         compare();
+        trackComparison();
         location.hash = 'compare';
         $('compare').scrollIntoView();
         $('left').focus({preventScroll:true});
@@ -336,12 +356,14 @@ for (const id of ['left', 'right']) {
         if ($(id).value === $(other).value) $(other).value = rows.find(r => r.id !== $(id).value).id;
         page = 0;
         compare();
+        trackComparison();
     };
 }
 $('swap').onclick = () => {
     [$('left').value, $('right').value] = [$('right').value, $('left').value];
     if ([1,2].includes(group)) group = 3-group;
     compare();
+    trackComparison();
 };
 $('sets').onclick = e => {
     const b = e.target.closest('button');
@@ -367,6 +389,7 @@ $('examples').onclick = async e => {
     try {
         await navigator.clipboard.writeText(cases[e.target.dataset.case][4]);
         e.target.textContent = 'Copied';
+        track('copy_sql');
         setTimeout(() => {e.target.textContent = 'Copy SQL';}, 1300);
     } catch {
         const range = document.createRange();
@@ -412,5 +435,6 @@ $('export').onclick = () => {
     link.download = `spark-${spark}-${mode}-${$('suite').value}.csv`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    track('export_csv', {spark, inputs: mode, profile});
 };
 restore();
