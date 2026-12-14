@@ -9,10 +9,10 @@ Test your engine against **Apache Spark** using the Rust library or CLI.
 The suite includes the SQL, sample data and expected results, so you can
 run it without installing Spark.
 
-## [Spark SQL compatibility leaderboard](https://mag1cfrog.github.io/spark-sql-conformance/leaderboard.html)
+## [Spark SQL compatibility leaderboard](https://mag1cfrog.github.io/spark-sql-conformance/leaderboard.html?utm_source=readme&utm_medium=referral&utm_content=leaderboard)
 
 Choose a [Spark release](https://mag1cfrog.github.io/spark-sql-conformance/suites/) to see how often each engine matches its results.
-[Compare two engines](https://mag1cfrog.github.io/spark-sql-conformance/leaderboard.html#compare)
+[Compare two engines](https://mag1cfrog.github.io/spark-sql-conformance/leaderboard.html?utm_source=readme&utm_medium=referral&utm_content=compare#compare)
 to find queries that pass on one and fail on the other.
 
 ## Try one query
