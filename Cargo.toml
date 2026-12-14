@@ -1,6 +1,6 @@
 [package]
 name = "spark-sql-conformance"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Spark SQL reference queries, input tables and typed results for engine tests"
 license = "Apache-2.0"
